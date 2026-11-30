@@ -1,6 +1,7 @@
 package kvstore_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
@@ -185,5 +186,135 @@ func TestSessionFieldsRoundTrip(t *testing.T) {
 	}
 	if cmd.Sequence != 1<<30 {
 		t.Errorf("sequence = %d, want %d", cmd.Sequence, uint64(1<<30))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Sessions and snapshots
+// ---------------------------------------------------------------------------
+
+// A node that restores from a snapshot must recognize a retry exactly as the
+// replicas that applied the original did.
+//
+// The interleaving is the one that makes a missing session table visible in
+// the data and not only in the history: a retry of client A's write lands after
+// client B's later write to the same key. Every replica that remembers A's
+// session treats the retry as a duplicate and keeps B's value. A replica that
+// came back from a snapshot without the sessions applies the retry and holds
+// A's value instead — with a log identical to everyone else's, so nothing in
+// Raft can notice.
+func TestRestoredNodeRecognizesARetryTheOthersRecognize(t *testing.T) {
+	leader := kvstore.New()
+	apply(t, leader, 1, sessionSet(t, 1, 5, "k", "from-a"))
+	apply(t, leader, 2, sessionSet(t, 2, 1, "k", "from-b"))
+
+	data, err := leader.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	restored := kvstore.New()
+	if err := restored.Restore(data, 2); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	// Client A never heard back, and retries.
+	retry := sessionSet(t, 1, 5, "k", "from-a")
+	onLeader := apply(t, leader, 3, retry)
+	onRestored := apply(t, restored, 3, retry)
+
+	if !onLeader.Duplicate {
+		t.Fatal("precondition: the replica that applied the original must see a duplicate")
+	}
+	if !onRestored.Duplicate {
+		t.Error("the restored replica applied a retry every other replica recognized; " +
+			"the session table did not survive the snapshot")
+	}
+	want, _ := leader.Get([]byte("k"))
+	got, _ := restored.Get([]byte("k"))
+	if !bytes.Equal(got, want) {
+		t.Errorf("replicas diverged on an identical log: restored k = %q, other k = %q", got, want)
+	}
+}
+
+// A retried delete replays its original answer on a restored replica too, which
+// means the stored result has to travel with the session.
+func TestRestoredSessionReplaysTheOriginalAnswer(t *testing.T) {
+	s := kvstore.New()
+	apply(t, s, 1, sessionSet(t, 3, 1, "k", "v"))
+	if !apply(t, s, 2, sessionDelete(t, 3, 2, "k")).Existed {
+		t.Fatal("precondition: the delete removed the key")
+	}
+
+	data, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	restored := kvstore.New()
+	if err := restored.Restore(data, 2); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	again := apply(t, restored, 3, sessionDelete(t, 3, 2, "k"))
+	if !again.Duplicate || !again.Existed {
+		t.Errorf("retried delete on a restored replica = %+v, want the original "+
+			"answer {Existed:true} replayed as a duplicate", again)
+	}
+}
+
+// Restoring replaces the session table rather than merging into it. Sessions
+// this node held from before the snapshot belong to a different point in
+// history.
+func TestRestoreReplacesSessions(t *testing.T) {
+	s := kvstore.New()
+	apply(t, s, 1, sessionSet(t, 4, 9, "stale", "v"))
+
+	source := kvstore.New()
+	apply(t, source, 1, set(t, "fresh", "v"))
+	data, err := source.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if err := s.Restore(data, 1); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if s.Sessions() != 0 {
+		t.Errorf("restore left %d sessions behind, want 0", s.Sessions())
+	}
+	if apply(t, s, 2, sessionSet(t, 4, 1, "k", "v")).Duplicate {
+		t.Error("a session from before the snapshot suppressed a new command")
+	}
+}
+
+// Snapshots written before the session table was captured hold the map and
+// nothing after it. They still have to restore, or a node upgraded across this
+// change could not start from its own disk.
+func TestSnapshotWithoutASessionSectionStillRestores(t *testing.T) {
+	// The earlier format, written out by hand: one key, "k" = "v".
+	legacy := []byte{1, 1, 'k', 1, 'v'}
+
+	s := kvstore.New()
+	if err := s.Restore(legacy, 7); err != nil {
+		t.Fatalf("Restore of a snapshot without sessions: %v", err)
+	}
+	if v, ok := s.Get([]byte("k")); !ok || string(v) != "v" {
+		t.Errorf("k = %q, %v; want \"v\", true", v, ok)
+	}
+	if s.Sessions() != 0 {
+		t.Errorf("sessions = %d, want 0", s.Sessions())
+	}
+}
+
+func TestTruncatedSessionSectionIsAnError(t *testing.T) {
+	s := kvstore.New()
+	apply(t, s, 1, sessionSet(t, 1<<40, 1<<30, "k", "v"))
+	data, err := s.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	for cut := 1; cut <= 4; cut++ {
+		if err := kvstore.New().Restore(data[:len(data)-cut], 1); err == nil {
+			t.Errorf("restoring a snapshot with %d bytes cut off succeeded", cut)
+		}
 	}
 }
