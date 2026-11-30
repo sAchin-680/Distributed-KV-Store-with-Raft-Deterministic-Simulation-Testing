@@ -33,7 +33,7 @@ func sessionDelete(t *testing.T, clientID, seq uint64, key string) []byte {
 //
 // For Set the map ends up right either way. The *history* does not: a write
 // that completed once appears twice, and that history is not linearizable even
-// though the data looks fine. Phase three checks exactly that history.
+// though the data looks fine. The chaos runs check exactly that history.
 func TestRetriedWriteIsAppliedOnce(t *testing.T) {
 	s := kvstore.New()
 	const client, seq = 7, 1

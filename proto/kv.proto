@@ -18,7 +18,7 @@ option go_package = "github.com/sAchin-680/raftkv/proto/kvpb;kvpb";
 // sequence number and response it saw per client, and replays the stored response
 // instead of re-applying a duplicate. Without this, a retried write is invisible
 // to the KV map (Set is idempotent) but still corrupts the *history* a
-// linearizability checker sees — which is exactly what Phase 3 is looking for.
+// linearizability checker sees — which is exactly what the chaos runs look for.
 message Session {
   uint64 client_id    = 1;
   uint64 sequence_num = 2;

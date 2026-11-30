@@ -44,7 +44,8 @@ func (r *RawNode) Tick()
 func (r *RawNode) Step(m Message) error
 func (r *RawNode) Propose(cmd []byte) (Index, error)
 func (r *RawNode) Messages() []Message
-func (r *RawNode) Applied() []LogEntry
+func (r *RawNode) CommittedEntries() ([]LogEntry, error)
+func (r *RawNode) ApplyTo(i Index)
 ```
 
 Time arrives as `Tick()` calls counted by the caller. Messages are plain values
@@ -94,7 +95,7 @@ full event trace.
 - Storage is called synchronously, so appends are not batched or pipelined
   across the network round trip the way a throughput-oriented implementation
   would batch them. This is a real throughput ceiling, accepted deliberately;
-  see ADR-0003.
+  see ADR-0002.
 - The interface indirection is visible everywhere, including in places where a
   direct call would be shorter and clearer.
 - Contributors have to be told about the constraint. Hence the CI guard: the

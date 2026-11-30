@@ -86,7 +86,7 @@ func (ReadConsistency) EnumDescriptor() ([]byte, []int) {
 // sequence number and response it saw per client, and replays the stored response
 // instead of re-applying a duplicate. Without this, a retried write is invisible
 // to the KV map (Set is idempotent) but still corrupts the *history* a
-// linearizability checker sees — which is exactly what Phase 3 is looking for.
+// linearizability checker sees — which is exactly what the chaos runs look for.
 type Session struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ClientId      uint64                 `protobuf:"varint,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`

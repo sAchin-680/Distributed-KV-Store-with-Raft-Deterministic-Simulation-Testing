@@ -33,23 +33,25 @@ has no such constraint and stays in `storage/`.
 clock, performs no network I/O, and never blocks. Its entire surface is:
 
 ```go
-func (r *RawNode) Tick()                          // one logical time step elapsed
-func (r *RawNode) Step(m Message) error           // an incoming message arrived
+func (r *RawNode) Tick() error                      // one logical time step elapsed
+func (r *RawNode) Step(m Message) error             // an incoming message arrived
 func (r *RawNode) Propose(cmd []byte) (Index, error)
-func (r *RawNode) Messages() []Message            // drain outbound messages
-func (r *RawNode) Applied() []LogEntry            // drain newly committed entries
+func (r *RawNode) ReadIndex(id uint64) error        // begin a linearizable read
+func (r *RawNode) Messages() []Message              // drain outbound messages
+func (r *RawNode) CommittedEntries() ([]LogEntry, error) // entries ready to apply
+func (r *RawNode) ApplyTo(i Index)                  // record that they were applied
 ```
 
 Everything nondeterministic lives *outside* the core:
 
 | Concern       | Production                 | Simulation                        |
 |---------------|----------------------------|-----------------------------------|
-| Time          | `clockx.Real` (`time.Now`) | virtual clock the simulator advances |
+| Time          | `clock.System` (`time.Now`) | virtual clock the simulator advances |
 | Network       | gRPC client/server         | in-memory queue with fault injection |
-| Disk          | `storage.Bolt`             | `storage.Memory`                  |
+| Disk          | `storage.Bolt`             | `raft.MemoryStorage`              |
 | Scheduling    | one goroutine per node     | one single-threaded event loop     |
 
-This is why Phase 2 is possible at all. A goroutine-and-channel Raft cannot be
+This is why the deterministic simulator is possible at all. A goroutine-and-channel Raft cannot be
 replayed byte-for-byte from a seed, because the Go scheduler is not under our
 control. A pure core driven by a single-threaded event loop can.
 
@@ -65,4 +67,4 @@ The core writes to `Storage` synchronously inside `Step`/`Tick`, before returnin
 messages those steps produced. That is exactly the ordering Raft requires — a vote or
 an appended entry must be durable *before* the corresponding response leaves the node
 — and it makes the core trivially auditable. It gives up batching and pipelining;
-that trade is deliberate, and documented in ADR-0003.
+that trade is deliberate, and documented in ADR-0002.
