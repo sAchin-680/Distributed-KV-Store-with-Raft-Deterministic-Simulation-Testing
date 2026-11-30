@@ -64,6 +64,15 @@ type Config struct {
 	// the size of the entire log. Zero uses the default.
 	MaxEntriesPerMessage int
 
+	// MaxBytesPerMessage caps the command bytes in one AppendEntries, alongside
+	// the entry count. Counting entries alone says nothing about size: sixty
+	// four large values make a message no transport will accept, and a message
+	// that is refused for its size is refused again on every retry, so the
+	// follower never catches up. A single entry larger than the cap is still
+	// sent on its own, or it could never be replicated at all. Zero uses the
+	// default.
+	MaxBytesPerMessage uint64
+
 	// SnapshotThreshold is how many log entries past the last snapshot are
 	// tolerated before ShouldSnapshot reports true. Zero disables snapshotting,
 	// which means the log grows without bound.

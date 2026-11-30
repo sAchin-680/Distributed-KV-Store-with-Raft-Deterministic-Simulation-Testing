@@ -3,6 +3,7 @@ package raft
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -629,4 +630,75 @@ func newTestLogNode(t *testing.T, clusterSize int) *RawNode {
 		t.Fatalf("NewRawNode: %v", err)
 	}
 	return n
+}
+
+// AppendEntries is bounded by size as well as by entry count.
+//
+// The entry cap alone says nothing about bytes: a follower that fell behind by
+// a few large values would be sent one message holding all of them, the
+// transport would refuse it for its size, and it would be refused again on
+// every retry. The follower would never catch up, with nothing failing loudly.
+func TestAppendEntriesIsBoundedInBytes(t *testing.T) {
+	n := newNetwork(t, ids(1, 2, 3), withJitter(map[NodeID]int{1: 0, 2: 5, 3: 7}))
+	leader := settledLeader(t, n)
+
+	// Node 3 misses three large writes, each over half the byte cap, plus one
+	// larger than the whole cap.
+	n.isolate(3)
+	half := strings.Repeat("x", defaultMaxBytesPerMessage/2+1)
+	whole := strings.Repeat("y", defaultMaxBytesPerMessage+1)
+	for _, cmd := range []string{half, half, half, whole} {
+		n.propose(leader.ID(), cmd)
+	}
+	n.heal()
+
+	// Drive the leader and node 3 by hand, so every AppendEntries is inspected
+	// before it is delivered.
+	sawOversized := false
+	follower := n.node(3)
+	for range 40 {
+		if err := leader.Tick(); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		pending := leader.Messages()
+		for len(pending) > 0 {
+			var next []Message
+			for _, m := range pending {
+				if m.To != 3 {
+					continue
+				}
+				if m.Type == MsgAppendReq && len(m.Entries) > 0 {
+					var size int
+					for _, e := range m.Entries {
+						size += len(e.Command)
+					}
+					if len(m.Entries) > 1 && size > defaultMaxBytesPerMessage {
+						t.Fatalf("one AppendEntries carried %d entries totalling %d bytes, "+
+							"over the %d-byte cap", len(m.Entries), size, defaultMaxBytesPerMessage)
+					}
+					if size > defaultMaxBytesPerMessage {
+						sawOversized = true // a lone entry over the cap, sent by itself
+					}
+				}
+				if err := follower.Step(m); err != nil && !errors.Is(err, ErrIgnoredMessage) {
+					t.Fatalf("follower Step: %v", err)
+				}
+				for _, resp := range follower.Messages() {
+					if err := leader.Step(resp); err != nil && !errors.Is(err, ErrIgnoredMessage) {
+						t.Fatalf("leader Step: %v", err)
+					}
+				}
+				next = append(next, leader.Messages()...)
+			}
+			pending = next
+		}
+	}
+
+	if got, want := follower.LastIndex(), leader.LastIndex(); got != want {
+		t.Errorf("follower reached index %d, want %d — a bounded message must still "+
+			"make progress", got, want)
+	}
+	if !sawOversized {
+		t.Error("the entry larger than the cap was never sent; it could never replicate")
+	}
 }

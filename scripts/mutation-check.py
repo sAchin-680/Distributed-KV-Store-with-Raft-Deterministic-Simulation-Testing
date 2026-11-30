@@ -179,6 +179,17 @@ MUTATIONS: list[Mutation] = [
         "of per term: 204 round trips instead of 6, measured.",
     ),
     Mutation(
+        name="replication/append-bounded-by-count-only",
+        file="raft/replication.go",
+        old="""		entries = limitBytes(entries, r.maxBytesPerMessage())
+""",
+        new="",
+        expect="TestAppendEntriesIsBoundedInBytes",
+        why="A follower behind by a few large values is sent one message holding "
+        "all of them. The transport refuses it for its size, refuses every retry "
+        "the same way, and the follower never catches up.",
+    ),
+    Mutation(
         name="read/confirmed-without-a-quorum",
         file="raft/read.go",
         old="""		req.acks[from] = true
