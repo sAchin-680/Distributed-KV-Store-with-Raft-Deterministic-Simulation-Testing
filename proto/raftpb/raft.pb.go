@@ -720,9 +720,8 @@ func (x *AppendEntriesResponse) GetReadId() uint64 {
 // Sent instead of AppendEntries when the follower is so far behind that the
 // entries it needs have already been compacted out of the leader's log.
 //
-// Single-shot: the whole snapshot travels in one message. Chunking (offset/done
-// fields and a resumable transfer) is the obvious next step once snapshots get
-// large enough for that to matter.
+// Used whole only when the snapshot is small. A larger one travels as a run of
+// InstallSnapshotChunk messages instead; see below.
 type InstallSnapshotRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Term          uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
@@ -783,6 +782,119 @@ func (x *InstallSnapshotRequest) GetSnapshot() *Snapshot {
 	return nil
 }
 
+// One piece of a snapshot too large to send in a single message.
+//
+// The consensus core still deals in whole snapshots. The transport splits one
+// into chunks on the way out and reassembles it on the receiving stream, which
+// works because a peer stream delivers in order. A chunk out of sequence, or
+// one that belongs to a different snapshot, abandons the transfer; the leader
+// retries the whole snapshot later, exactly as it does when one is lost.
+//
+// A separate message rather than offset fields on InstallSnapshotRequest, so
+// that a node that predates chunking drops a chunk as unrecognized instead of
+// mistaking a fragment for a complete snapshot.
+type InstallSnapshotChunk struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Term              uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
+	LeaderId          uint64                 `protobuf:"varint,2,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	LastIncludedIndex uint64                 `protobuf:"varint,3,opt,name=last_included_index,json=lastIncludedIndex,proto3" json:"last_included_index,omitempty"`
+	LastIncludedTerm  uint64                 `protobuf:"varint,4,opt,name=last_included_term,json=lastIncludedTerm,proto3" json:"last_included_term,omitempty"`
+	Config            *Configuration         `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"`
+	// The size of the whole state machine image, and where this chunk sits in
+	// it. The transfer is complete when offset + len(data) == total_size.
+	TotalSize     uint64 `protobuf:"varint,6,opt,name=total_size,json=totalSize,proto3" json:"total_size,omitempty"`
+	Offset        uint64 `protobuf:"varint,7,opt,name=offset,proto3" json:"offset,omitempty"`
+	Data          []byte `protobuf:"bytes,8,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InstallSnapshotChunk) Reset() {
+	*x = InstallSnapshotChunk{}
+	mi := &file_raft_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallSnapshotChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallSnapshotChunk) ProtoMessage() {}
+
+func (x *InstallSnapshotChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_raft_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallSnapshotChunk.ProtoReflect.Descriptor instead.
+func (*InstallSnapshotChunk) Descriptor() ([]byte, []int) {
+	return file_raft_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *InstallSnapshotChunk) GetTerm() uint64 {
+	if x != nil {
+		return x.Term
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetLeaderId() uint64 {
+	if x != nil {
+		return x.LeaderId
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetLastIncludedIndex() uint64 {
+	if x != nil {
+		return x.LastIncludedIndex
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetLastIncludedTerm() uint64 {
+	if x != nil {
+		return x.LastIncludedTerm
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetConfig() *Configuration {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *InstallSnapshotChunk) GetTotalSize() uint64 {
+	if x != nil {
+		return x.TotalSize
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *InstallSnapshotChunk) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 type InstallSnapshotResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Term    uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
@@ -795,7 +907,7 @@ type InstallSnapshotResponse struct {
 
 func (x *InstallSnapshotResponse) Reset() {
 	*x = InstallSnapshotResponse{}
-	mi := &file_raft_proto_msgTypes[9]
+	mi := &file_raft_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -807,7 +919,7 @@ func (x *InstallSnapshotResponse) String() string {
 func (*InstallSnapshotResponse) ProtoMessage() {}
 
 func (x *InstallSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[9]
+	mi := &file_raft_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -820,7 +932,7 @@ func (x *InstallSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*InstallSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{9}
+	return file_raft_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *InstallSnapshotResponse) GetTerm() uint64 {
@@ -867,6 +979,7 @@ type RaftMessage struct {
 	//	*RaftMessage_AppendResponse
 	//	*RaftMessage_SnapshotRequest
 	//	*RaftMessage_SnapshotResponse
+	//	*RaftMessage_SnapshotChunk
 	Payload       isRaftMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -874,7 +987,7 @@ type RaftMessage struct {
 
 func (x *RaftMessage) Reset() {
 	*x = RaftMessage{}
-	mi := &file_raft_proto_msgTypes[10]
+	mi := &file_raft_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -886,7 +999,7 @@ func (x *RaftMessage) String() string {
 func (*RaftMessage) ProtoMessage() {}
 
 func (x *RaftMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[10]
+	mi := &file_raft_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -899,7 +1012,7 @@ func (x *RaftMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaftMessage.ProtoReflect.Descriptor instead.
 func (*RaftMessage) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{10}
+	return file_raft_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RaftMessage) GetFrom() uint64 {
@@ -977,6 +1090,15 @@ func (x *RaftMessage) GetSnapshotResponse() *InstallSnapshotResponse {
 	return nil
 }
 
+func (x *RaftMessage) GetSnapshotChunk() *InstallSnapshotChunk {
+	if x != nil {
+		if x, ok := x.Payload.(*RaftMessage_SnapshotChunk); ok {
+			return x.SnapshotChunk
+		}
+	}
+	return nil
+}
+
 type isRaftMessage_Payload interface {
 	isRaftMessage_Payload()
 }
@@ -1005,6 +1127,10 @@ type RaftMessage_SnapshotResponse struct {
 	SnapshotResponse *InstallSnapshotResponse `protobuf:"bytes,15,opt,name=snapshot_response,json=snapshotResponse,proto3,oneof"`
 }
 
+type RaftMessage_SnapshotChunk struct {
+	SnapshotChunk *InstallSnapshotChunk `protobuf:"bytes,16,opt,name=snapshot_chunk,json=snapshotChunk,proto3,oneof"`
+}
+
 func (*RaftMessage_VoteRequest) isRaftMessage_Payload() {}
 
 func (*RaftMessage_VoteResponse) isRaftMessage_Payload() {}
@@ -1017,6 +1143,8 @@ func (*RaftMessage_SnapshotRequest) isRaftMessage_Payload() {}
 
 func (*RaftMessage_SnapshotResponse) isRaftMessage_Payload() {}
 
+func (*RaftMessage_SnapshotChunk) isRaftMessage_Payload() {}
+
 type DeliverAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1025,7 +1153,7 @@ type DeliverAck struct {
 
 func (x *DeliverAck) Reset() {
 	*x = DeliverAck{}
-	mi := &file_raft_proto_msgTypes[11]
+	mi := &file_raft_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1037,7 +1165,7 @@ func (x *DeliverAck) String() string {
 func (*DeliverAck) ProtoMessage() {}
 
 func (x *DeliverAck) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[11]
+	mi := &file_raft_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1050,7 +1178,7 @@ func (x *DeliverAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliverAck.ProtoReflect.Descriptor instead.
 func (*DeliverAck) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{11}
+	return file_raft_proto_rawDescGZIP(), []int{12}
 }
 
 var File_raft_proto protoreflect.FileDescriptor
@@ -1111,12 +1239,22 @@ const file_raft_proto_rawDesc = "" +
 	"\x16InstallSnapshotRequest\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1b\n" +
 	"\tleader_id\x18\x02 \x01(\x04R\bleaderId\x12-\n" +
-	"\bsnapshot\x18\x03 \x01(\v2\x11.raft.v1.SnapshotR\bsnapshot\"h\n" +
+	"\bsnapshot\x18\x03 \x01(\v2\x11.raft.v1.SnapshotR\bsnapshot\"\xa0\x02\n" +
+	"\x14InstallSnapshotChunk\x12\x12\n" +
+	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1b\n" +
+	"\tleader_id\x18\x02 \x01(\x04R\bleaderId\x12.\n" +
+	"\x13last_included_index\x18\x03 \x01(\x04R\x11lastIncludedIndex\x12,\n" +
+	"\x12last_included_term\x18\x04 \x01(\x04R\x10lastIncludedTerm\x12.\n" +
+	"\x06config\x18\x05 \x01(\v2\x16.raft.v1.ConfigurationR\x06config\x12\x1d\n" +
+	"\n" +
+	"total_size\x18\x06 \x01(\x04R\ttotalSize\x12\x16\n" +
+	"\x06offset\x18\a \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04data\x18\b \x01(\fR\x04data\"h\n" +
 	"\x17InstallSnapshotResponse\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1f\n" +
 	"\vmatch_index\x18\x03 \x01(\x04R\n" +
-	"matchIndex\"\xf5\x03\n" +
+	"matchIndex\"\xbd\x04\n" +
 	"\vRaftMessage\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\x04R\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\x04R\x02to\x12@\n" +
@@ -1126,7 +1264,8 @@ const file_raft_proto_rawDesc = "" +
 	"\x0eappend_request\x18\f \x01(\v2\x1d.raft.v1.AppendEntriesRequestH\x00R\rappendRequest\x12I\n" +
 	"\x0fappend_response\x18\r \x01(\v2\x1e.raft.v1.AppendEntriesResponseH\x00R\x0eappendResponse\x12L\n" +
 	"\x10snapshot_request\x18\x0e \x01(\v2\x1f.raft.v1.InstallSnapshotRequestH\x00R\x0fsnapshotRequest\x12O\n" +
-	"\x11snapshot_response\x18\x0f \x01(\v2 .raft.v1.InstallSnapshotResponseH\x00R\x10snapshotResponseB\t\n" +
+	"\x11snapshot_response\x18\x0f \x01(\v2 .raft.v1.InstallSnapshotResponseH\x00R\x10snapshotResponse\x12F\n" +
+	"\x0esnapshot_chunk\x18\x10 \x01(\v2\x1d.raft.v1.InstallSnapshotChunkH\x00R\rsnapshotChunkB\t\n" +
 	"\apayload\"\f\n" +
 	"\n" +
 	"DeliverAck*o\n" +
@@ -1151,7 +1290,7 @@ func file_raft_proto_rawDescGZIP() []byte {
 }
 
 var file_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_raft_proto_goTypes = []any{
 	(EntryType)(0),                  // 0: raft.v1.EntryType
 	(ConfChange_Kind)(0),            // 1: raft.v1.ConfChange.Kind
@@ -1164,9 +1303,10 @@ var file_raft_proto_goTypes = []any{
 	(*AppendEntriesRequest)(nil),    // 8: raft.v1.AppendEntriesRequest
 	(*AppendEntriesResponse)(nil),   // 9: raft.v1.AppendEntriesResponse
 	(*InstallSnapshotRequest)(nil),  // 10: raft.v1.InstallSnapshotRequest
-	(*InstallSnapshotResponse)(nil), // 11: raft.v1.InstallSnapshotResponse
-	(*RaftMessage)(nil),             // 12: raft.v1.RaftMessage
-	(*DeliverAck)(nil),              // 13: raft.v1.DeliverAck
+	(*InstallSnapshotChunk)(nil),    // 11: raft.v1.InstallSnapshotChunk
+	(*InstallSnapshotResponse)(nil), // 12: raft.v1.InstallSnapshotResponse
+	(*RaftMessage)(nil),             // 13: raft.v1.RaftMessage
+	(*DeliverAck)(nil),              // 14: raft.v1.DeliverAck
 }
 var file_raft_proto_depIdxs = []int32{
 	0,  // 0: raft.v1.LogEntry.type:type_name -> raft.v1.EntryType
@@ -1175,19 +1315,21 @@ var file_raft_proto_depIdxs = []int32{
 	3,  // 3: raft.v1.Snapshot.config:type_name -> raft.v1.Configuration
 	2,  // 4: raft.v1.AppendEntriesRequest.entries:type_name -> raft.v1.LogEntry
 	5,  // 5: raft.v1.InstallSnapshotRequest.snapshot:type_name -> raft.v1.Snapshot
-	6,  // 6: raft.v1.RaftMessage.vote_request:type_name -> raft.v1.RequestVoteRequest
-	7,  // 7: raft.v1.RaftMessage.vote_response:type_name -> raft.v1.RequestVoteResponse
-	8,  // 8: raft.v1.RaftMessage.append_request:type_name -> raft.v1.AppendEntriesRequest
-	9,  // 9: raft.v1.RaftMessage.append_response:type_name -> raft.v1.AppendEntriesResponse
-	10, // 10: raft.v1.RaftMessage.snapshot_request:type_name -> raft.v1.InstallSnapshotRequest
-	11, // 11: raft.v1.RaftMessage.snapshot_response:type_name -> raft.v1.InstallSnapshotResponse
-	12, // 12: raft.v1.Raft.Deliver:input_type -> raft.v1.RaftMessage
-	13, // 13: raft.v1.Raft.Deliver:output_type -> raft.v1.DeliverAck
-	13, // [13:14] is the sub-list for method output_type
-	12, // [12:13] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	3,  // 6: raft.v1.InstallSnapshotChunk.config:type_name -> raft.v1.Configuration
+	6,  // 7: raft.v1.RaftMessage.vote_request:type_name -> raft.v1.RequestVoteRequest
+	7,  // 8: raft.v1.RaftMessage.vote_response:type_name -> raft.v1.RequestVoteResponse
+	8,  // 9: raft.v1.RaftMessage.append_request:type_name -> raft.v1.AppendEntriesRequest
+	9,  // 10: raft.v1.RaftMessage.append_response:type_name -> raft.v1.AppendEntriesResponse
+	10, // 11: raft.v1.RaftMessage.snapshot_request:type_name -> raft.v1.InstallSnapshotRequest
+	12, // 12: raft.v1.RaftMessage.snapshot_response:type_name -> raft.v1.InstallSnapshotResponse
+	11, // 13: raft.v1.RaftMessage.snapshot_chunk:type_name -> raft.v1.InstallSnapshotChunk
+	13, // 14: raft.v1.Raft.Deliver:input_type -> raft.v1.RaftMessage
+	14, // 15: raft.v1.Raft.Deliver:output_type -> raft.v1.DeliverAck
+	15, // [15:16] is the sub-list for method output_type
+	14, // [14:15] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_raft_proto_init() }
@@ -1195,13 +1337,14 @@ func file_raft_proto_init() {
 	if File_raft_proto != nil {
 		return
 	}
-	file_raft_proto_msgTypes[10].OneofWrappers = []any{
+	file_raft_proto_msgTypes[11].OneofWrappers = []any{
 		(*RaftMessage_VoteRequest)(nil),
 		(*RaftMessage_VoteResponse)(nil),
 		(*RaftMessage_AppendRequest)(nil),
 		(*RaftMessage_AppendResponse)(nil),
 		(*RaftMessage_SnapshotRequest)(nil),
 		(*RaftMessage_SnapshotResponse)(nil),
+		(*RaftMessage_SnapshotChunk)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1209,7 +1352,7 @@ func file_raft_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raft_proto_rawDesc), len(file_raft_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

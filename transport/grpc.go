@@ -70,6 +70,16 @@ type GRPCConfig struct {
 	// Only a pacing guard — gRPC already backs off the connection itself.
 	StreamRetryDelay time.Duration
 
+	// MaxMessageSize bounds one message between peers, in both directions.
+	// It must admit the largest single log entry, because an AppendEntries
+	// carrying one entry cannot be split. Zero uses the default.
+	MaxMessageSize int
+
+	// SnapshotChunkSize is how much state machine data rides in one snapshot
+	// chunk. A snapshot no larger than this is sent whole. Zero uses the
+	// default; it must be below MaxMessageSize.
+	SnapshotChunkSize int
+
 	Logger *slog.Logger
 }
 
@@ -113,6 +123,12 @@ func (c *GRPCConfig) withDefaults() {
 	}
 	if c.StreamRetryDelay == 0 {
 		c.StreamRetryDelay = defaultStreamRetryDelay
+	}
+	if c.MaxMessageSize == 0 {
+		c.MaxMessageSize = defaultMaxMessageSize
+	}
+	if c.SnapshotChunkSize == 0 {
+		c.SnapshotChunkSize = defaultSnapshotChunkSize
 	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
@@ -158,6 +174,11 @@ func NewGRPC(cfg GRPCConfig) (*GRPC, error) {
 	if cfg.ID == raft.None {
 		return nil, errors.New("transport: node ID must not be zero")
 	}
+	// The chunk has to fit in a message with room for its framing.
+	if cfg.SnapshotChunkSize >= cfg.MaxMessageSize {
+		return nil, fmt.Errorf("transport: snapshot chunk size %d must be below the message size limit %d",
+			cfg.SnapshotChunkSize, cfg.MaxMessageSize)
+	}
 
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -174,6 +195,10 @@ func NewGRPC(cfg GRPCConfig) (*GRPC, error) {
 	t.handlers = newServer(cfg.InboxSize, t.log)
 
 	t.server = grpc.NewServer(
+		// gRPC's default is 4 MiB, smaller than the largest entry the KV store
+		// accepts. An AppendEntries over the limit is refused on every retry,
+		// so a follower behind such an entry would never catch up.
+		grpc.MaxRecvMsgSize(cfg.MaxMessageSize),
 		grpc.KeepaliveParams(keepalive.ServerParameters{
 			// Detect a peer that has vanished without closing its connection —
 			// the usual outcome of a machine being killed rather than shut down.
@@ -327,6 +352,11 @@ func (s *server) shutdown() {
 }
 
 func (s *server) Deliver(stream grpc.ClientStreamingServer[raftpb.RaftMessage, raftpb.DeliverAck]) error {
+	// Chunks of one snapshot arrive in order on one stream, so the stream is
+	// the natural owner of the transfer in progress. If the stream breaks, the
+	// partial snapshot goes with it and the leader sends it again later.
+	var snapshot assembler
+
 	for {
 		p, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -334,6 +364,18 @@ func (s *server) Deliver(stream grpc.ClientStreamingServer[raftpb.RaftMessage, r
 		}
 		if err != nil {
 			return err
+		}
+
+		if p.GetSnapshotChunk() != nil {
+			m, complete, err := snapshot.add(p)
+			if err != nil {
+				s.log.Warn("abandoning snapshot transfer", "from", p.GetFrom(), "error", err)
+				continue
+			}
+			if complete {
+				s.deliver(m)
+			}
+			continue
 		}
 
 		m, err := fromProto(p)
@@ -409,6 +451,7 @@ func (pc *peerConn) run() {
 			Timeout:             pc.t.cfg.KeepaliveTimeout,
 			PermitWithoutStream: true,
 		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(pc.t.cfg.MaxMessageSize)),
 	)
 	if err != nil {
 		pc.log.Error("creating client", "error", err)
@@ -459,16 +502,22 @@ func (pc *peerConn) pump(client raftpb.RaftClient) error {
 			return nil
 
 		case m := <-pc.outbox:
-			p, err := toProto(m)
+			// One message, or the chunks of a large snapshot. Split here
+			// rather than when queued, so a full outbox drops a whole snapshot
+			// or none of it, never the middle.
+			parts, err := encode(m, pc.t.cfg.SnapshotChunkSize)
 			if err != nil {
 				pc.log.Warn("dropping unencodable message", "error", err)
 				continue
 			}
-			if err := stream.Send(p); err != nil {
-				// Put nothing back: by the time a new stream is open this
-				// message is stale, and Raft's own retry will produce a fresher
-				// one. Re-sending stale state is worse than sending nothing.
-				return fmt.Errorf("sending %s: %w", m.Type, err)
+			for _, p := range parts {
+				if err := stream.Send(p); err != nil {
+					// Put nothing back: by the time a new stream is open this
+					// message is stale, and Raft's own retry will produce a
+					// fresher one. Re-sending stale state is worse than sending
+					// nothing.
+					return fmt.Errorf("sending %s: %w", m.Type, err)
+				}
 			}
 		}
 	}

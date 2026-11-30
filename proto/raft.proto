@@ -145,13 +145,37 @@ message AppendEntriesResponse {
 // Sent instead of AppendEntries when the follower is so far behind that the
 // entries it needs have already been compacted out of the leader's log.
 //
-// Single-shot: the whole snapshot travels in one message. Chunking (offset/done
-// fields and a resumable transfer) is the obvious next step once snapshots get
-// large enough for that to matter.
+// Used whole only when the snapshot is small. A larger one travels as a run of
+// InstallSnapshotChunk messages instead; see below.
 message InstallSnapshotRequest {
   uint64   term      = 1;
   uint64   leader_id = 2;
   Snapshot snapshot  = 3;
+}
+
+// One piece of a snapshot too large to send in a single message.
+//
+// The consensus core still deals in whole snapshots. The transport splits one
+// into chunks on the way out and reassembles it on the receiving stream, which
+// works because a peer stream delivers in order. A chunk out of sequence, or
+// one that belongs to a different snapshot, abandons the transfer; the leader
+// retries the whole snapshot later, exactly as it does when one is lost.
+//
+// A separate message rather than offset fields on InstallSnapshotRequest, so
+// that a node that predates chunking drops a chunk as unrecognized instead of
+// mistaking a fragment for a complete snapshot.
+message InstallSnapshotChunk {
+  uint64        term                = 1;
+  uint64        leader_id           = 2;
+  uint64        last_included_index = 3;
+  uint64        last_included_term  = 4;
+  Configuration config              = 5;
+
+  // The size of the whole state machine image, and where this chunk sits in
+  // it. The transfer is complete when offset + len(data) == total_size.
+  uint64 total_size = 6;
+  uint64 offset     = 7;
+  bytes  data       = 8;
 }
 
 message InstallSnapshotResponse {
@@ -188,6 +212,7 @@ message RaftMessage {
     AppendEntriesResponse   append_response   = 13;
     InstallSnapshotRequest  snapshot_request  = 14;
     InstallSnapshotResponse snapshot_response = 15;
+    InstallSnapshotChunk    snapshot_chunk    = 16;
   }
 }
 
