@@ -9,7 +9,12 @@ Each mutation below is a real mistake — most of them are the classic ones peop
 make implementing Raft from the paper. If a mutation survives, the test named
 after it is decorative and the property it claims to protect is unguarded.
 
-This has already caught two decorative tests in this repository.
+A mutation has to compile for its result to mean anything. One that breaks the
+build makes `go test` fail without running a test, and is reported as BROKEN
+rather than credited to the test it names.
+
+This has caught three decorative tests in this repository, and one mutation that
+was only ever "caught" because it stopped the package compiling.
 
 Usage:
     scripts/mutation-check.py            # run every mutation
@@ -174,6 +179,17 @@ MUTATIONS: list[Mutation] = [
         "of per term: 204 round trips instead of 6, measured.",
     ),
     Mutation(
+        name="replication/append-bounded-by-count-only",
+        file="raft/replication.go",
+        old="""		entries = limitBytes(entries, r.maxBytesPerMessage())
+""",
+        new="",
+        expect="TestAppendEntriesIsBoundedInBytes",
+        why="A follower behind by a few large values is sent one message holding "
+        "all of them. The transport refuses it for its size, refuses every retry "
+        "the same way, and the follower never catches up.",
+    ),
+    Mutation(
         name="read/confirmed-without-a-quorum",
         file="raft/read.go",
         old="""		req.acks[from] = true
@@ -202,8 +218,7 @@ MUTATIONS: list[Mutation] = [
         file="kvstore/kvstore.go",
         pkg="./kvstore/",
         old="""	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); duplicate {""",
-        new="""	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); false {
-		_ = result""",
+        new="""	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); duplicate && false {""",
         expect="TestRetriedWriteIsAppliedOnce|TestRetriedDeleteReplaysItsOriginalAnswer",
         why="Raft applies at least once, so a retried write lands twice. The map "
         "still looks right; the client-visible history does not, and that is what "
@@ -219,7 +234,10 @@ MUTATIONS: list[Mutation] = [
 		}
 		return cmp.Compare(a.id, b.id)
 	})""",
-        new="""	_ = cmp.Compare[uint64]""",
+        # Still sorts, so the package builds, but every pair compares equal: the
+        # victims are whatever order ranging the map happened to produce.
+        new="""	_ = cmp.Compare[uint64]
+	slices.SortFunc(candidates, func(a, b candidate) int { return 0 })""",
         expect="TestSessionEvictionIsDeterministic",
         why="Nodes evict different sessions, so replicas diverge silently and only "
         "visibly much later.",
@@ -267,6 +285,29 @@ MUTATIONS: list[Mutation] = [
         why="A node restarting from a snapshot comes back holding only what the "
         "compacted log still has — a fraction of its state, silently.",
         pkg="./node/",
+    ),
+    Mutation(
+        name="snapshot/records-configuration-in-force-not-at-boundary",
+        file="raft/snapshot.go",
+        old="""	if r.confIndex > applied {""",
+        new="""	if false {""",
+        expect="TestSnapshotRecordsTheConfigurationAtItsBoundary",
+        why="A snapshot taken while a membership change is appended but not "
+        "committed makes that change permanent: once the entry is truncated and "
+        "the log compacted, the snapshot names a configuration nobody agreed to.",
+    ),
+    Mutation(
+        name="snapshot/sessions-not-captured",
+        file="kvstore/kvstore.go",
+        pkg="./kvstore/",
+        old="""	buf = encodeSessions(buf, s.sessions)
+""",
+        new="",
+        expect="TestRestoredNodeRecognizesARetryTheOthersRecognize|"
+        "TestRestoredSessionReplaysTheOriginalAnswer",
+        why="A replica restored from a snapshot applies a retry every other replica "
+        "recognizes as a duplicate. When the retry lands after a later write to "
+        "the same key, replicas hold different values with an identical log.",
     ),
     Mutation(
         name="membership/change-applied-on-commit-not-append",
@@ -339,6 +380,18 @@ def run_tests_reporting(pattern: str, pkg: str = "./raft/") -> tuple[bool, str]:
     return result.returncode == 0, result.stdout + result.stderr
 
 
+def did_not_build(output: str) -> bool:
+    """Report whether a failing run failed because the code did not compile.
+
+    By exit code alone, a mutation that breaks the build is indistinguishable
+    from one a test caught. Counting it as caught is how a test that could not
+    observe its own bug passed this gate: the mutation removed the only use of
+    an import, the package stopped compiling, and the failure was credited to
+    the test.
+    """
+    return "[build failed]" in output or "[setup failed]" in output
+
+
 def failing_packages(output: str) -> list[str]:
     """Pull just the failures out of a `go test ./...` run."""
     return [line for line in output.splitlines() if line.startswith(("FAIL", "---", "panic:"))]
@@ -399,11 +452,15 @@ def main() -> int:
 
         path.write_text(original.replace(m.old, m.new, 1), encoding="utf-8")
         try:
-            passed = run_tests(m.expect, m.pkg)
+            passed, output = run_tests_reporting(m.expect, m.pkg)
         finally:
             path.write_text(original, encoding="utf-8")
 
-        if passed:
+        if not passed and did_not_build(output):
+            print(f"  {RED}BROKEN{RESET}    {m.name}")
+            print("            the mutated code does not compile, so no test ran")
+            survived.append(m.name + " (does not compile)")
+        elif passed:
             print(f"  {RED}SURVIVED{RESET}  {m.name}")
             print(f"            {m.expect} still passes with the bug present")
             survived.append(m.name)
@@ -419,6 +476,8 @@ def main() -> int:
             print(f"  - {name}")
         print("\nA surviving mutation means the test named after it cannot detect")
         print("the bug it is named after. Strengthen the test, do not delete it.")
+        print("A mutation that does not compile proves nothing either way: rewrite")
+        print("it so that it builds.")
         return 1
     return 0
 

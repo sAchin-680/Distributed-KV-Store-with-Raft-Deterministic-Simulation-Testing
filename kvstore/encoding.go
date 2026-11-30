@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/sAchin-680/raftkv/raft"
 )
 
 // Commands and snapshots use a small explicit binary encoding rather than a
@@ -126,10 +128,11 @@ func encodeMap(m map[string][]byte) []byte {
 	return buf
 }
 
-func decodeMap(b []byte) (map[string][]byte, error) {
+// decodeMap reads the map section and returns whatever follows it.
+func decodeMap(b []byte) (map[string][]byte, []byte, error) {
 	count, n := binary.Uvarint(b)
 	if n <= 0 {
-		return nil, fmt.Errorf("kvstore: truncated snapshot header")
+		return nil, nil, fmt.Errorf("kvstore: truncated snapshot header")
 	}
 	rest := b[n:]
 
@@ -137,16 +140,83 @@ func decodeMap(b []byte) (map[string][]byte, error) {
 	for i := uint64(0); i < count; i++ {
 		key, r, err := readBytes(rest, "snapshot key")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		value, r2, err := readBytes(r, "snapshot value")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		m[string(key)] = value
 		rest = r2
 	}
-	return m, nil
+	return m, rest, nil
+}
+
+// encodeSessions appends the session table, ordered by client id so that two
+// nodes holding the same sessions produce the same bytes.
+//
+// The section follows the map rather than preceding it so that a snapshot
+// written before sessions were captured — the map and nothing else — still
+// decodes: it simply has no session section.
+func encodeSessions(dst []byte, sessions map[uint64]session) []byte {
+	ids := slices.Sorted(maps.Keys(sessions))
+	dst = binary.AppendUvarint(dst, uint64(len(ids)))
+	for _, id := range ids {
+		sess := sessions[id]
+		dst = binary.AppendUvarint(dst, id)
+		dst = binary.AppendUvarint(dst, sess.lastSeq)
+		dst = binary.AppendUvarint(dst, uint64(sess.lastIndex))
+		var existed byte
+		if sess.result.Existed {
+			existed = 1
+		}
+		dst = append(dst, existed)
+	}
+	return dst
+}
+
+// decodeSessions reads the session section. An empty input is a snapshot from
+// before sessions were captured, and restores with no sessions at all.
+func decodeSessions(b []byte) (map[uint64]session, error) {
+	sessions := make(map[uint64]session)
+	if len(b) == 0 {
+		return sessions, nil
+	}
+
+	count, n := binary.Uvarint(b)
+	if n <= 0 {
+		return nil, fmt.Errorf("kvstore: truncated session count")
+	}
+	b = b[n:]
+
+	for i := uint64(0); i < count; i++ {
+		var fields [3]uint64
+		for f := range fields {
+			v, n := binary.Uvarint(b)
+			if n <= 0 {
+				return nil, fmt.Errorf("kvstore: truncated session %d", i)
+			}
+			fields[f] = v
+			b = b[n:]
+		}
+		if len(b) == 0 {
+			return nil, fmt.Errorf("kvstore: truncated session %d", i)
+		}
+		existed := b[0]
+		b = b[1:]
+		if existed > 1 {
+			return nil, fmt.Errorf("kvstore: session %d has invalid result byte %d", i, existed)
+		}
+		sessions[fields[0]] = session{
+			lastSeq:   fields[1],
+			lastIndex: raft.Index(fields[2]),
+			result:    Result{Existed: existed == 1},
+		}
+	}
+	if len(b) != 0 {
+		return nil, fmt.Errorf("kvstore: %d unexpected bytes after the session table", len(b))
+	}
+	return sessions, nil
 }
 
 // ---------------------------------------------------------------------------

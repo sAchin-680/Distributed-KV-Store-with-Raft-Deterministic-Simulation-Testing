@@ -16,6 +16,7 @@ four keys for 75 seconds.
 | 2 | 10 | 4 | 3,471 | 325 (9.4%) | linearizable | 197 ms |
 | 3 | 10 | 4 | 3,327 | 309 (9.3%) | linearizable | 27 ms |
 | 4 | 5 | 6 | 341 | 116 (34%) | linearizable | 19 ms |
+| 5 | 10 | 4 | 2,945 | 284 (9.6%) | linearizable | 138 ms |
 
 Run 4 was recorded deliberately after run 1 proved undecidable, with fewer
 clients spread over more keys so the search would terminate. Its far lower
@@ -58,7 +59,7 @@ written cannot be linearizable no matter how correct the system is.
 Fixed by namespacing each run's keys, so a history is self-contained: every
 value it reads is one it can see written.
 
-Worth recording rather than quietly fixing. The brief for this phase says a
+Worth recording rather than quietly fixing. The premise of these runs is that a
 failing check means either a real bug or a recording bug, and chasing down which
 is the work. Here it was the recording, and reporting it as a consensus bug
 would have been wrong.
@@ -81,6 +82,14 @@ the search can decide — fewer clients spread over more keys — which is what 
 since re-running the experiment answers a different question; `chaosctl --check`
 exists for exactly that.
 
-Run 1 remains undecided and is recorded that way. Three of four runs are
-linearizable and one could not be decided; reporting that as "four passed" would
-be the same error as reading an exhausted search as success.
+Run 1 remains undecided and is recorded that way. Its saved history was
+re-checked with `--check-timeout=10m`, ten times the default, and the search
+still did not finish. Four of five runs are linearizable and one could not be
+decided; reporting that as "five passed" would be the same error as reading an
+exhausted search as success.
+
+Run 5, recorded later with the same schedule, is
+[`chaos-20260920-163710.log`](chaos-20260920-163710.log) and
+[`history-20260920-163827.json`](history-20260920-163827.json). Every history
+here has been re-checked from disk with `chaosctl --check`, and each one returns
+the verdict in the table.

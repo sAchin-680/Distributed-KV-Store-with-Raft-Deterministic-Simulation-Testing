@@ -23,7 +23,7 @@ So `monitoring.sh demo` takes quorum away and checks the alert arrives at Alertm
 17:28:51  alerts cleared; the cluster recovered on its own
 ```
 
-**Both critical alerts fired within 30 seconds of quorum loss and cleared 10 seconds after recovery**, without intervention.
+**Both critical alerts fired 30 seconds after quorum was lost, and cleared 14 seconds after healing began**, without intervention.
 
 There is a detail in that demo worth not skipping past. Scaling the StatefulSet from five to two does *not* remove anything from the Raft configuration — membership lives in the replicated log and only changes through joint consensus. The cluster still believed it had five voters, so the two survivors could not assemble a majority and correctly refused to serve. Had the three nodes been removed properly with `kvctl members`, two would have been a legitimate cluster and nothing would have fired. The alert is measuring the right thing: a majority of the *configuration*, not a count of running pods.
 

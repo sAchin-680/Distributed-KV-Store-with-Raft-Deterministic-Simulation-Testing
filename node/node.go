@@ -109,9 +109,10 @@ type Config struct {
 	HeartbeatTick int
 	PreVote       bool
 
-	// MaxEntriesPerMessage and MaxApplyEntries bound one AppendEntries and one
-	// apply batch.
+	// MaxEntriesPerMessage and MaxBytesPerMessage bound one AppendEntries, by
+	// count and by command bytes; MaxApplyEntries bounds one apply batch.
 	MaxEntriesPerMessage int
+	MaxBytesPerMessage   uint64
 	MaxApplyEntries      int
 
 	// ProposeBuffer bounds how many proposals can be waiting for the run loop.
@@ -254,6 +255,7 @@ func Start(cfg Config) (*Node, error) {
 		Rand:                   cfg.Rand,
 		Bootstrap:              raft.NewConfiguration(voters),
 		MaxEntriesPerMessage:   cfg.MaxEntriesPerMessage,
+		MaxBytesPerMessage:     cfg.MaxBytesPerMessage,
 		MaxApplyEntries:        cfg.MaxApplyEntries,
 		SnapshotThreshold:      cfg.SnapshotThreshold,
 		SnapshotCatchUpEntries: cfg.SnapshotCatchUpEntries,

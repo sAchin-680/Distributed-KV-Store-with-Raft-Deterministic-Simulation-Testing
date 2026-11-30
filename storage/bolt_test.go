@@ -238,3 +238,30 @@ func BenchmarkBoltRead(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkBoltSaveSnapshot measures persisting a state machine image, which
+// the driver does on its run goroutine right after serializing it. Together
+// with kvstore's BenchmarkSnapshot this is the whole stall a snapshot imposes.
+func BenchmarkBoltSaveSnapshot(b *testing.B) {
+	for _, mib := range []int{1, 10, 100} {
+		b.Run(fmt.Sprintf("size=%dMiB", mib), func(b *testing.B) {
+			db := openAt(b, filepath.Join(b.TempDir(), "raft.db"),
+				storage.Options{Timeout: time.Second})
+			defer func() { _ = db.Close() }()
+
+			data := make([]byte, mib<<20)
+			conf := raft.NewConfiguration([]raft.NodeID{1, 2, 3})
+			b.SetBytes(int64(len(data)))
+			b.ResetTimer()
+			for i := range b.N {
+				snap := raft.Snapshot{
+					LastIncludedIndex: raft.Index(i + 1), LastIncludedTerm: 1,
+					Config: conf, Data: data,
+				}
+				if err := db.SaveSnapshot(snap); err != nil {
+					b.Fatalf("SaveSnapshot: %v", err)
+				}
+			}
+		})
+	}
+}

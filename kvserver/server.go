@@ -78,6 +78,15 @@ func (c *Config) withDefaults() error {
 	return nil
 }
 
+// MaxMessageSize bounds one client request or response.
+//
+// gRPC's default is 4 MiB, which is smaller than the values the store accepts
+// (up to 16 MiB, with keys up to 1 MiB). Left at the default, a write the store
+// would take is refused before it reaches it, and a value that did get in
+// cannot be read back out. 32 MiB admits the largest command with room for its
+// framing. The client sets the same limit on what it will receive.
+const MaxMessageSize = 32 << 20
+
 // Defaults. A membership change is two commits rather than one, so it is given
 // longer than an ordinary write.
 const (
@@ -118,7 +127,7 @@ func Serve(cfg Config) (*Server, error) {
 		log:      cfg.Logger.With("component", "kvserver"),
 		addrs:    make(map[raft.NodeID]string, len(cfg.Peers)),
 		listener: listener,
-		grpc:     grpc.NewServer(),
+		grpc:     grpc.NewServer(grpc.MaxRecvMsgSize(MaxMessageSize)),
 	}
 	for _, p := range cfg.Peers {
 		s.addrs[p.ID] = p.Address

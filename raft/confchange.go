@@ -117,7 +117,23 @@ func (r *RawNode) maybeLeaveJoint() error {
 // log is the only authority on what the configuration is, so whatever is in it
 // after a truncation is the answer.
 func (r *RawNode) refreshConfiguration() error {
-	for i := r.log.lastIndex(); i >= r.log.firstIndex() && i > 0; i-- {
+	conf, at, err := r.configurationAsOf(r.log.lastIndex())
+	if err != nil {
+		return err
+	}
+	r.setConfiguration(conf, at)
+	return nil
+}
+
+// configurationAsOf returns the configuration in force at index upto — the one
+// established by the last configuration entry at or below it — together with
+// the index that established it.
+//
+// The configuration in force *now* is not always that one. A change takes
+// effect on append, so the current configuration can come from an entry past
+// upto that has not committed and may yet be truncated.
+func (r *RawNode) configurationAsOf(upto Index) (Configuration, Index, error) {
+	for i := upto; i >= r.log.firstIndex() && i > 0; i-- {
 		entry, err := r.log.storage.GetEntry(i)
 		if err != nil {
 			break // compacted; fall through to the snapshot
@@ -127,22 +143,18 @@ func (r *RawNode) refreshConfiguration() error {
 		}
 		cc, err := DecodeConfChange(entry.Command)
 		if err != nil {
-			return fmt.Errorf("raft: decoding configuration at index %d: %w", i, err)
+			return Configuration{}, 0, fmt.Errorf("raft: decoding configuration at index %d: %w", i, err)
 		}
-		r.setConfiguration(cc.Config, i)
-		return nil
+		return cc.Config, i, nil
 	}
 
 	// Nothing in the log. The snapshot carries the configuration in force as of
 	// its boundary, which is exactly why it has to carry one.
 	snap, err := r.cfg.Storage.LoadSnapshot()
 	if err == nil && !snap.Config.IsEmpty() {
-		r.setConfiguration(snap.Config, snap.LastIncludedIndex)
-		return nil
+		return snap.Config, snap.LastIncludedIndex, nil
 	}
-
-	r.setConfiguration(r.bootstrap, 0)
-	return nil
+	return r.bootstrap, 0, nil
 }
 
 // setConfiguration adopts a configuration and keeps leader bookkeeping in step.

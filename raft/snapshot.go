@@ -59,16 +59,30 @@ func (r *RawNode) CreateSnapshot(data []byte) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("raft: term at applied index %d: %w", applied, err)
 	}
 
+	// The configuration has to travel with the image. Restoring from a snapshot
+	// discards the entries that established the cluster's membership, so
+	// without it a node comes back not knowing who its peers are: unable to
+	// campaign, count a quorum, or tell a legitimate leader from a stranger.
+	//
+	// It has to be the configuration as of the boundary, not the one in force
+	// now. A change takes effect on append, so the current configuration can
+	// come from an entry past the applied index that has not committed. Folding
+	// that into the snapshot would make an uncommitted membership permanent:
+	// once a later leader truncates the entry and compaction removes the rest,
+	// the snapshot is the only authority left, and it names a configuration the
+	// cluster never agreed to.
+	conf := r.conf
+	if r.confIndex > applied {
+		if conf, _, err = r.configurationAsOf(applied); err != nil {
+			return Snapshot{}, err
+		}
+	}
+
 	snap := Snapshot{
 		LastIncludedIndex: applied,
 		LastIncludedTerm:  term,
-		// The configuration has to travel with the image. Restoring from a
-		// snapshot discards the entries that established the cluster's
-		// membership, so without it a node comes back not knowing who its peers
-		// are: unable to campaign, count a quorum, or tell a legitimate leader
-		// from a stranger.
-		Config: r.conf.Clone(),
-		Data:   data,
+		Config:            conf.Clone(),
+		Data:              data,
 	}
 
 	if err := r.cfg.Storage.SaveSnapshot(snap); err != nil {

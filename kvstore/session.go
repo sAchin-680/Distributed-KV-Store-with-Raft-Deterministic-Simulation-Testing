@@ -16,9 +16,9 @@ import (
 //
 // It is not harmless to the *history*. A linearizability checker sees a write
 // that completed once and appears twice, or a delete that reports "existed" on
-// the retry when the original already removed the key. Phase three's whole job
-// is checking that history, and without deduplication it would be checking one
-// this layer corrupted.
+// the retry when the original already removed the key. The chaos runs exist to
+// check that history, and without deduplication they would be checking one this
+// layer corrupted.
 //
 // So every write carries a client id and a sequence number, and the state
 // machine remembers the last sequence it saw from each client along with the

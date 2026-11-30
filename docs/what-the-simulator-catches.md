@@ -36,12 +36,12 @@ The campaign this produces:
 
 ```
 $ simctl fuzz --count=10000
-ran 10000 seeds in 4m2.867s (41 seeds/sec, 13535461 entries committed,
-                             2092853788 events)
+ran 10000 seeds in 3m33.927s (47 seeds/sec, 12260217 entries committed,
+                             1713813893 events)
 no safety violations
 ```
 
-**83 hours of simulated cluster time in under four minutes** — 1,376× real time — across 1.7 billion events, with every safety property checked after each one.
+**83 hours of simulated cluster time in under four minutes** — 1,402× real time — across 1.7 billion events, with every safety property checked after each one.
 
 ## One integer reproduces any failure
 
@@ -49,12 +49,12 @@ This is the property that makes the rest worth having.
 
 ```
 $ for i in 1 2 3; do simctl run --seed=2; done
-169359 events in 72.578ms (30000ms virtual), 1146 entries committed across
-  7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots taken,
-  41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482 duplicated),
-  trace 26c664211d16bfc0
-169359 events in 71.143ms ... trace 26c664211d16bfc0
-169359 events in 72.652ms ... trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.713ms (30000ms virtual), 1146 entries committed
+  across 7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots
+  taken, 41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482
+  duplicated), trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.802ms ... trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.79ms ... trace 26c664211d16bfc0
 ```
 
 Identical event count and identical trace hash on every run. The wall-clock time
@@ -118,6 +118,31 @@ It is recorded here as what it was. A tool that reports its own bugs as findings
 
 The simulator proves things about the *algorithm*. It says nothing about the implementation around it, because it replaces gRPC with an in-memory queue, bbolt with a map, and the Go scheduler with a single-threaded loop. Bugs in any of those are invisible to it — by construction, since removing them is what makes it deterministic.
 
+### Two bugs it did not find
+
+Both were found later by reading the snapshot path against the paper, not by
+any test. One sat outside what the simulator runs; the other was inside it.
+
+**The state machine snapshot left out client sessions.** Sessions decide what a
+retried write does, so they are replicated state as much as the keys are. A node
+restored from a snapshot came back with an empty session table and would apply a
+retry every other replica recognized as a duplicate. When that retry lands after
+a later write to the same key, the replicas hold different values with an
+identical log, and nothing in Raft can notice. The simulator never runs the KV
+store — it applies entries to a model of its own — so the table it would have
+had to compare did not exist there.
+
+**A snapshot recorded the configuration in force, not the one at its
+boundary.** A membership change takes effect on append, so a node holding an
+uncommitted change past its applied index wrote that change into its snapshot.
+Once a later leader truncates the entry and compaction removes the rest of the
+log, the snapshot is the only authority on membership left, and it names a
+cluster nobody agreed to. This one *is* inside the simulator's reach, and ten
+thousand seeds never produced the sequence that exposes it: an uncommitted
+change, a snapshot taken under it, a truncation, and no later change to
+supersede it. A randomized search finds what its fault distribution makes
+likely, not everything that is possible.
+
 That gap is covered separately, by running a real cluster in containers under `tc`/`netem` packet loss and `iptables` partitions, recording every client operation, and checking the resulting history is linearizable with Porcupine. Those runs cannot be replayed — the faults are real and the scheduling is the kernel's — but they see everything the simulator's stand-ins hide.
 
 Neither replaces the other:
@@ -129,13 +154,15 @@ Neither replaces the other:
 | Network | modelled | real gRPC, real kernel |
 | Storage | a map | real bbolt, real fsync |
 | Reproducible | from one integer | no |
-| Speed | 1,376× real time | real time |
+| Speed | 1,402× real time | real time |
 
 ## How the test suite is checked
 
-A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 22 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
+A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 25 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
 
 This found three. A conflict-hint test that measured nothing at all, and two pre-vote tests that were over-determined — they passed whether or not the bug they were named after was present.
+
+The gate also had a hole of its own. It judged a mutation by the exit code of `go test`, and a package that fails to compile exits non-zero without running a test. Two mutations had only ever been "caught" that way. One of them hid a fourth decorative test: the session-eviction test compared snapshot bytes, and the snapshot did not contain sessions, so it could not have seen eviction go wrong. A mutation that does not compile is now reported as broken and fails the gate.
 
 Without that check, the natural conclusion from a green suite would have been "the tests pass". The accurate one was "three of these tests would pass no matter what the code did".
 
@@ -146,8 +173,8 @@ Reproduce any of this:
 ```bash
 make fuzz FUZZ_SEEDS=10000       # the campaign
 make replay SEED=2               # one execution, exactly
-make mutation                    # 22/22, and what each models
-bin/simctl fuzz --count=200 --disk-loss=0.5   # the negative control
+make mutation                    # 25/25, and what each models
+bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0   # the negative control: 490/1000 fail
 ```
 
 The negative control matters as much as the campaign. Breaking a documented assumption — losing acknowledged writes on disk — must produce violations, or the checker is not checking anything. It does.

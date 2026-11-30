@@ -14,6 +14,11 @@ var ErrNotLeader = errors.New("raft: not the leader")
 // size of the entire log.
 const defaultMaxEntriesPerMessage = 64
 
+// defaultMaxBytesPerMessage bounds the command bytes in one AppendEntries. Well
+// under the transport's message limit, so the framing around the commands never
+// decides whether a message fits.
+const defaultMaxBytesPerMessage = 1 << 20
+
 // Propose appends a command to the log and starts replicating it.
 //
 // It returns the index the command was assigned. That index is a promise about
@@ -108,6 +113,7 @@ func (r *RawNode) sendAppendWithRead(to NodeID, readID uint64) {
 		if err != nil {
 			return
 		}
+		entries = limitBytes(entries, r.maxBytesPerMessage())
 	}
 
 	// Next is deliberately not advanced here.
@@ -134,6 +140,27 @@ func (r *RawNode) maxEntriesPerMessage() int {
 		return r.cfg.MaxEntriesPerMessage
 	}
 	return defaultMaxEntriesPerMessage
+}
+
+func (r *RawNode) maxBytesPerMessage() uint64 {
+	if r.cfg.MaxBytesPerMessage > 0 {
+		return r.cfg.MaxBytesPerMessage
+	}
+	return defaultMaxBytesPerMessage
+}
+
+// limitBytes keeps the longest prefix of entries whose commands fit in limit,
+// and always at least the first: an entry larger than the limit has to travel
+// alone, or it could never be replicated.
+func limitBytes(entries []LogEntry, limit uint64) []LogEntry {
+	var size uint64
+	for i, e := range entries {
+		size += uint64(len(e.Command))
+		if i > 0 && size > limit {
+			return entries[:i]
+		}
+	}
+	return entries
 }
 
 // ---------------------------------------------------------------------------

@@ -29,11 +29,12 @@ Everything below was measured, not estimated.
 | --- | --- |
 | Simulation campaign | **10,000 seeds**, 1.7 billion events, 83 simulated hours in under 4 minutes, **0 safety violations** |
 | Real consensus bugs found | **4**, each replayable from a single integer |
-| Seeded-bug detection | **22 / 22** — the mutation gate that found 3 decorative tests |
-| Rolling upgrade under load | 138,129 ops, **0.0116% unknown**, history linearizable |
-| Quorum-loss alerting | fired in **30s**, cleared in **10s**, unattended |
-| GitOps drift correction | **1–2s**, verified by breaking a live cluster |
-| Commit throughput (core) | **647k/sec** on 3 nodes, 320k/sec on 5 |
+| Found by review, past the simulator | **2** snapshot bugs, plus 2 size limits that stranded followers |
+| Seeded-bug detection | **25 / 25** — the mutation gate that found 4 decorative tests |
+| Rolling upgrade under load | 3 rollouts, **0.011–0.030% of operations unknown**, every history linearizable |
+| Quorum-loss alerting | fired in **30s**, cleared **14s** after healing, unattended |
+| GitOps drift correction | **2s**, verified by breaking a live cluster |
+| Commit throughput (core) | **610k/sec** on 3 nodes, 302k/sec on 5 |
 
 ---
 
@@ -83,7 +84,7 @@ flowchart LR
     S3 --> P3["time.Now"] & M3["virtual clock"]
 
     P1 & P2 & P3 --> PROD["<b>Production</b><br/>real network, real fsync"]
-    M1 & M2 & M3 --> SIM["<b>Simulation</b><br/>1,376× real time, replayable"]
+    M1 & M2 & M3 --> SIM["<b>Simulation</b><br/>1,402× real time, replayable"]
 
     classDef prod fill:#1a7f37,stroke:#116329,color:#fff
     classDef sim fill:#9a6700,stroke:#7d4e00,color:#fff
@@ -97,7 +98,7 @@ flowchart LR
 
 **One goroutine owns all Raft state.** Not a mutex around shared state — a single goroutine that is the only thing permitted to touch it. Most broken Raft implementations are broken by data races rather than by the algorithm; this structure makes that category unrepresentable.
 
-**The hard parts are not skipped.** Joint consensus for membership changes, the current-term-only commit rule, read-index for linearizable reads, and session-based deduplication so retried writes cannot corrupt the client-visible history. These are the details that separate a working Raft from a plausible one.
+**The hard parts are not skipped.** Joint consensus for membership changes, the current-term-only commit rule, read-index for linearizable reads, session-based deduplication so retried writes cannot corrupt the client-visible history, and snapshots that reach a follower whatever their size. These are the details that separate a working Raft from a plausible one.
 
 ---
 
@@ -121,20 +122,20 @@ The simulator proves the *algorithm* under adversarial scheduling. The chaos rig
 ```console
 $ simctl fuzz --count=10000
 fuzzing seeds 1..10000 across 12 workers (5 nodes, 30000ms virtual each)
-ran 10000 seeds in 4m2.867s (41 seeds/sec, 13535461 entries committed,
-                             2092853788 events)
+ran 10000 seeds in 3m33.927s (47 seeds/sec, 12260217 entries committed,
+                             1713813893 events)
 no safety violations
 ```
 
 | | |
 | --- | --- |
 | Seeds | 10,000 |
-| Simulated events | 1,713,783,733 |
-| Entries committed | 12,257,429 |
-| Cluster time simulated | **83.3 hours in 3m38s** — 1,376× real time |
+| Simulated events | 1,713,813,893 |
+| Entries committed | 12,260,217 |
+| Cluster time simulated | **83.3 hours in 3m34s** — 1,402× real time |
 | Safety violations | **0** |
 
-Every feature is exercised throughout rather than mentioned. A typical thirty-second run takes **100+ snapshots**, transfers ~70 of them to followers that fell behind the start of the leader's log, and performs **~9 membership changes** — all while partitioning, crashing and restarting nodes.
+Every feature is exercised throughout rather than mentioned. Averaged over all 10,000 thirty-second runs, each one takes **106 snapshots**, transfers **83** to followers that fell behind the start of the leader's log, and performs **3.9 membership changes** — while suffering 14.3 crashes, 11.0 partitions and 6.3 leader terms, and losing 3,931 of its 78,883 messages.
 
 Checked after every single event: at most one leader per term, no committed entry ever changes, commit index never decreases, applied never exceeds committed. At the end of each run: log matching pairwise across all nodes, and no two nodes having applied a different command at the same position.
 
@@ -142,12 +143,12 @@ Checked after every single event: at most one leader per term, no committed entr
 
 ```console
 $ for i in 1 2 3; do simctl run --seed=2; done
-169359 events in 72.578ms (30000ms virtual), 1146 entries committed across
-  7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots taken,
-  41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482 duplicated),
-  trace 26c664211d16bfc0
-169359 events in 71.143ms ... trace 26c664211d16bfc0
-169359 events in 72.652ms ... trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.713ms (30000ms virtual), 1146 entries committed
+  across 7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots
+  taken, 41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482
+  duplicated), trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.802ms ... trace 26c664211d16bfc0
+seed 2: ok — 169359 events in 68.79ms ... trace 26c664211d16bfc0
 ```
 
 Identical event count and identical trace hash on every run. The wall-clock time differs because it is the only thing not simulated.
@@ -177,11 +178,22 @@ The first was reported as **seed 188** and reproduced exactly from that integer 
 
 A fifth failure — eleven seeds reporting state machine divergence — turned out to be the simulator's own model, not a Raft defect. Recorded as such rather than counted as a find.
 
+### Two it did not find
+
+Both were found later, by reading the snapshot path against the paper, and both are fixed, regression-tested and seeded into the mutation suite.
+
+| Bug | Why the simulator missed it | Consequence |
+| --- | --- | --- |
+| The state machine snapshot left out client sessions | The simulator applies entries to its own model and never runs the KV store | A restored replica applies a retry the others recognize as a duplicate; after a later write to the same key, replicas disagree with an identical log |
+| A snapshot recorded the configuration in force, not the one at its boundary | In reach, but 10,000 seeds never produced an uncommitted change, a snapshot under it, a truncation, and nothing later to supersede it | An uncommitted membership becomes permanent once the log behind it is compacted |
+
+The first is the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
+
 ### The checker is validated against a real violation
 
 Ten thousand clean runs prove nothing until the instrument is shown to detect what it is looking for. A checker that never fires is indistinguishable from a broken one.
 
-Raft's safety argument assumes a node's term and vote survive a crash. `--disk-loss` removes that assumption, which **must** produce two leaders in a term and therefore overwritten committed entries. It does — **7 failing seeds out of 41** — caught two independent ways: the simulator's checker spotting a changed committed entry, and the core's own append path refusing to overwrite its committed prefix.
+Raft's safety argument assumes a node's term and vote survive a crash. `--disk-loss=0.5` removes that assumption, which **must** produce safety violations. It does, in **490 of 1,000 seeds**, caught two independent ways: the simulator's checker in 436 (311 committed entries that changed, 124 state machines that disagree, one term with two leaders), and the core itself in the other 54, refusing to compute a commit over an entry it does not hold.
 
 ### Chaos and linearizability
 
@@ -195,18 +207,21 @@ Five containers, `tc`/`netem` applying 60ms ±40ms delay, 3% loss and 5% reorder
 | 2 | 10 | 3,471 | 325 (9.4%) | linearizable |
 | 3 | 10 | 3,327 | 309 (9.3%) | linearizable |
 | 4 | 5 | 341 | 116 (34%) | linearizable |
+| 5 | 10 | 2,945 | 284 (9.6%) | linearizable |
 
 **Operations whose outcome the client never learned are kept**, not discarded. A write that timed out may have committed anyway — the *answer* was lost, not necessarily the command — so it is recorded as invoked-and-never-returned and the checker is free to place it either way. Dropping them would remove exactly the operations most likely to be involved in a violation.
 
-**An inconclusive search is not a pass.** Porcupine's search is exponential in concurrent operations; when it runs out of time the result is `UNKNOWN` and `chaosctl` exits non-zero. Run 1 above is recorded as undecided, not as a pass.
+**An inconclusive search is not a pass.** Porcupine's search is exponential in concurrent operations; when it runs out of time the result is `UNKNOWN` and `chaosctl` exits non-zero. Run 1 above is recorded as undecided, not as a pass — and re-checking its saved history with a ten-minute search, against the one-minute default, still does not decide it. Every history was re-checked from disk for this table; the other four are linearizable.
 
 **The first runs failed, and the harness was at fault.** Reads returned values absent from that run's history — written by the *previous* run, because container volumes persist. The checker was right; the history was not self-contained. Fixed by namespacing each run's keys, and [written up in full](docs/chaos-runs/) rather than quietly corrected.
 
 ### Mutation testing
 
-`make mutation` seeds **22 known Raft bugs** — the classic ones, including Figure 8 and index-first log comparison — and checks that the test named after each one actually fails. It runs in 2.2s and gates CI.
+`make mutation` seeds **25 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes 49s, most of it the baseline run of the full suite it does first, and it gates CI.
 
 A passing test proves nothing until you have watched it fail. This caught **three decorative tests**: tests that passed even with the bug they were named after present. One example — the pre-vote lease test left `LastLogIndex` at zero, so the election restriction was doing the refusing and the lease check could have been deleted without the test noticing.
+
+The gate had a hole of its own, and it hid a fourth. A mutation was judged by the exit code of `go test`, and a package that fails to compile exits non-zero without running anything. Two mutations had only ever been "caught" that way, and one of them covered a session-eviction test that compared snapshot bytes — from a snapshot that did not contain sessions. A mutation that does not compile is now reported as broken and fails the gate.
 
 ---
 
@@ -216,12 +231,12 @@ Core-only numbers: no disk, no network, no goroutines. They say how much headroo
 
 | | |
 | --- | --- |
-| Commit round, 3-node cluster | 1.55 µs — **647k commits/sec** |
-| Commit round, 5-node cluster | 3.13 µs — **320k commits/sec** |
-| Steady-state heartbeat, 3-node | 595 ns |
-| Leader election from cold start | **12.1 logical ticks** median |
-| Statement coverage of the core | 76.5% |
-| Test-to-code ratio | 0.98 : 1 |
+| Commit round, 3-node cluster | 1.64 µs — **610k commits/sec** |
+| Commit round, 5-node cluster | 3.31 µs — **302k commits/sec** |
+| Steady-state heartbeat, 3-node | 654 ns |
+| Leader election from cold start | **12.1 logical ticks** on average with 3 nodes, 11.2 with 5 |
+| Statement coverage of the core | 73.9% |
+| Test-to-code ratio | 1.00 : 1 |
 
 ### What the conflict-hint optimization is worth
 
@@ -229,10 +244,22 @@ Repairing a follower whose log diverged by 200 entries across 2 terms, measured 
 
 | | Round trips | Wall time |
 | --- | --- | --- |
-| With the §5.3 conflict hint | **6** | 12 µs |
-| Backing up one index at a time | 204 | 208 µs |
+| With the §5.3 conflict hint | **6** | 9.3 µs |
+| Backing up one index at a time | 204 | 140 µs |
 
 34× fewer round trips. Those are *network* round trips in a real cluster: at 1ms RTT it is the difference between a 6ms rejoin and a 204ms one.
+
+### What a snapshot costs
+
+The driver serializes and persists a snapshot on its run goroutine, where nothing else runs meanwhile, so the stall has to stay under an election timeout (1–2s by default). Reproduce with `go test -bench Snapshot ./kvstore/ ./storage/`.
+
+| Keys (100-byte values) | Image | Serialize | Persist (fsync) | Stall |
+| --- | --- | --- | --- | --- |
+| 10,000 | 1.1 MiB | 2.2 ms | 10 ms | ~12 ms |
+| 100,000 | 10.9 MiB | 18 ms | 13 ms | ~31 ms |
+| 1,000,000 | 108.8 MiB | 259 ms | 46 ms | **~305 ms** |
+
+A third of the shortest election timeout at a million keys, growing linearly. The transfer has no such limit: a snapshot over 1 MiB travels as chunks the transport reassembles, so the core still sends one message. [ADR-0005](docs/adr/0005-snapshot-size.md) records the margin and what to change when it runs out.
 
 ---
 
@@ -283,19 +310,17 @@ Node identity comes from the pod ordinal, so `kv-raftkv-3` is always node 4, alw
 
 Two settings are **required rather than preferred**, and both break the same bootstrap cycle — a pod is not Ready until there is a leader, a leader needs a majority, and a majority needs pods. `podManagementPolicy: Parallel` stops the default ordered startup deadlocking at pod 0, and `publishNotReadyAddresses: true` lets peers resolve each other before any of them is Ready.
 
-### A rolling upgrade costs 0.0116% of operations
+### A rolling upgrade costs 0.01–0.03% of operations
 
-Every node in a five-node cluster replaced, one at a time, while eight clients drove reads, writes and deletes without pausing.
+Every node in a five-node cluster replaced, one at a time, while eight clients drove reads, writes and deletes without pausing. Three rollouts were recorded:
 
-| | |
-| --- | --- |
-| Operations | 138,129 in 2m00s (~1,150/sec) |
-| Outcome unknown | **16 — 0.0116%** |
-| Linearizable | yes, checked in 156ms |
-| Pods replaced | 5 of 5, in 161s |
-| Cluster after | every node at the same term, commit and applied index |
+| Run | Operations | Outcome unknown | Pods replaced | Linearizable |
+| --- | --- | --- | --- | --- |
+| 1 | 138,129 in 2m00s (~1,150/sec) | **16 — 0.0116%** | 5 of 5, in 161s | yes, checked in 156ms |
+| 2 | 140,071 in 2m30s (~930/sec) | **16 — 0.0114%** | 5 of 5, in 160s | yes, checked in 342ms |
+| 3 | 132,409 in 2m30s (~880/sec) | **40 — 0.0302%** | 5 of 5, in 134s | yes, checked in 405ms |
 
-Sixteen, not zero, and the difference is worth being exact about. Those are the operations already in flight on the leader when its pod was terminated — the client sent them and no answer is coming. Everything else retried against the next endpoint and succeeded. The window is bounded by one election, 1–2s by construction; at this rate a cluster that genuinely stopped serving would have lost thousands rather than sixteen, because four of five nodes hold a majority throughout.
+Sixteen to forty, not zero, and the difference is worth being exact about. Those are the operations already in flight on the leader when its pod was terminated — the client sent them and no answer is coming. Everything else retried against the next endpoint and succeeded. The window is bounded by one election, 1–2s by construction; at these rates a cluster that genuinely stopped serving would have lost thousands, because four of five nodes hold a majority throughout.
 
 The workload runs *inside* the cluster. A port-forward dies with its target pod, and the resulting errors would be the harness failing rather than the store. [Full account](docs/rollout/).
 
@@ -308,7 +333,7 @@ cluster has 5 nodes, quorum is 3
 scaling down to 2 — one short of a majority
 alerts firing: RaftKVBelowQuorum RaftKVNoLeader      (30s after quorum was lost)
 healing: scaling back to 5
-alerts cleared; the cluster recovered on its own     (10s after recovery)
+alerts cleared; the cluster recovered on its own     (14s after healing began)
 ```
 
 `RaftKVNoLeader` is expressed as *no node can name a leader*, not as a count of running pods, because those are different questions: five pods can be `Running` and healthy while a partition leaves none able to reach a majority. Kubernetes cannot see that difference. It waits 15s — about ten election timeouts — because a leaderless instant is normal and an alert that fires on routine failover is one people learn to ignore.
@@ -439,7 +464,7 @@ bin/simctl fuzz --count=10000 --workers=8
 bin/simctl run --seed=12345 --no-faults
 
 # the negative control: break Raft's durability assumption on purpose
-bin/simctl fuzz --count=200 --disk-loss=0.5
+bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0
 ```
 
 </details>
@@ -537,11 +562,12 @@ scripts/         determinism guards and the mutation suite
 | | |
 | --- | --- |
 | [Architecture](docs/architecture.md) | package layout and the pure-core design |
-| [What the simulator catches](docs/what-the-simulator-catches.md) | why ordinary testing is structurally insufficient for consensus, and what the four real bugs looked like |
+| [What the simulator catches](docs/what-the-simulator-catches.md) | why ordinary testing is structurally insufficient for consensus, what the four real bugs looked like, and the two it missed |
 | [ADR-0001](docs/adr/0001-pure-deterministic-core.md) | why the consensus core has no clock, I/O or goroutines |
 | [ADR-0002](docs/adr/0002-synchronous-persistence.md) | what fsync costs, measured, and the ceiling it sets |
 | [ADR-0003](docs/adr/0003-read-index.md) | why the obvious read is wrong, and why not a leader lease |
 | [ADR-0004](docs/adr/0004-statefulset-not-deployment.md) | what a Deployment breaks, and the two settings that are required rather than preferred |
+| [ADR-0005](docs/adr/0005-snapshot-size.md) | snapshots of any size: chunked transfer, and the measured stall of taking one |
 | [Chaos runs](docs/chaos-runs/) | histories recorded under real network faults, including the run that stayed undecided |
 | [Rolling upgrade](docs/rollout/) | replacing every node under load, and the sixteen operations it cost |
 | [Monitoring](deploy/monitoring/) | what to alert on in a consensus cluster, and why pod health is the wrong signal |
@@ -564,6 +590,7 @@ Complete. Every row below was finished against an explicit exit criterion with a
 | ✅ | bbolt storage, gRPC transport, node driver, `raftd` |
 | ✅ | KV state machine, read-index linearizable reads, client API, `kvctl` |
 | ✅ | Snapshotting, log compaction, and `InstallSnapshot` |
+| ✅ | Chunked snapshot transfer, and messages bounded in bytes |
 | ✅ | Joint-consensus membership changes |
 | ✅ | `tc`/`netem` chaos and linearizability checking |
 | ✅ | Randomized testing at scale, with bugs found and documented |

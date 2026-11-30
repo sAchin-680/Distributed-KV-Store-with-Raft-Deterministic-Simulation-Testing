@@ -175,8 +175,15 @@ func (s *Store) Keys() []string {
 	return slices.Sorted(maps.Keys(s.data))
 }
 
-// Snapshot returns a deterministic serialization of the whole map, for the
-// snapshotting work that folds a log prefix into a single image.
+// Snapshot returns a deterministic serialization of the whole state machine,
+// for the snapshotting work that folds a log prefix into a single image.
+//
+// The whole state machine means the session table as well as the map. Sessions
+// decide what a retried command does, so they are replicated state exactly as
+// much as the keys are. A snapshot that left them out would bring a restored
+// node back able to apply a retry every other replica recognizes as a
+// duplicate — and that retry can overwrite a later write, so the replicas would
+// hold different values for the same key with an identical log.
 //
 // The error is always nil today. It is in the signature because a snapshot of a
 // larger state machine will eventually be able to fail, and changing the shape
@@ -184,18 +191,29 @@ func (s *Store) Keys() []string {
 func (s *Store) Snapshot() ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return encodeMap(s.data), nil
+	buf := encodeMap(s.data)
+	buf = encodeSessions(buf, s.sessions)
+	return buf, nil
 }
 
-// Restore replaces the map with the contents of a snapshot.
+// Restore replaces the state machine with the contents of a snapshot.
+//
+// Everything is replaced, sessions included. Keeping the sessions this node
+// already had would merge two different points in history into one table.
 func (s *Store) Restore(data []byte, appliedIndex raft.Index) error {
-	m, err := decodeMap(data)
+	m, rest, err := decodeMap(data)
+	if err != nil {
+		return err
+	}
+	sessions, err := decodeSessions(rest)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data = m
+	s.sessions = sessions
 	s.applied = appliedIndex
+	s.evictSessions()
 	return nil
 }
