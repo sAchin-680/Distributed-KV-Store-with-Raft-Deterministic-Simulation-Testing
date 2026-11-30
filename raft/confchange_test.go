@@ -425,3 +425,52 @@ func TestChangeIsRefusedWhileLeavingJointIsUncommitted(t *testing.T) {
 			"could still truncate it back into the joint configuration", err)
 	}
 }
+
+// A snapshot records the configuration as of its own boundary, not the one in
+// force when it is taken.
+//
+// A change takes effect on append, so a leader that has appended a change it
+// cannot commit is already running under the new configuration. If the
+// snapshot it takes at its applied index carried that configuration, an
+// uncommitted membership would become permanent: once a later leader truncates
+// the entry and compaction removes the rest of the log, the snapshot is the
+// only authority on membership left, and it names a cluster nobody agreed to.
+func TestSnapshotRecordsTheConfigurationAtItsBoundary(t *testing.T) {
+	n := newNetwork(t, ids(1, 2, 3), withJitter(map[NodeID]int{1: 0, 2: 5, 3: 7}))
+	leader := settledLeader(t, n)
+	committed := leader.Configuration()
+
+	// Cut the leader off, so the change it proposes can never commit.
+	n.isolate(leader.ID())
+	if _, err := leader.ProposeConfChange(NewConfiguration(ids(1, 2, 3, 4))); err != nil {
+		t.Fatalf("ProposeConfChange: %v", err)
+	}
+	n.deliver()
+
+	for leader.HasCommittedEntries() {
+		entries, err := leader.CommittedEntries()
+		if err != nil {
+			t.Fatalf("CommittedEntries: %v", err)
+		}
+		leader.ApplyTo(entries[len(entries)-1].Index)
+	}
+	if !leader.Configuration().IsJoint() {
+		t.Fatalf("setup: the change should have taken effect on append")
+	}
+	if leader.AppliedIndex() >= leader.LastIndex() {
+		t.Fatalf("setup: the change must sit past the applied index")
+	}
+
+	snap, err := leader.CreateSnapshot([]byte("state"))
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	if !snap.Config.Equal(committed) {
+		t.Errorf("snapshot at index %d carries %s, want %s — the entry that "+
+			"established it is past the boundary and has not committed",
+			snap.LastIncludedIndex, snap.Config, committed)
+	}
+	if !leader.Configuration().IsJoint() {
+		t.Error("taking a snapshot changed the configuration in force")
+	}
+}

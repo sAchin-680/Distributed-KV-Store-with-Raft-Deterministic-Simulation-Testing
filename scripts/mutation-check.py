@@ -276,6 +276,16 @@ MUTATIONS: list[Mutation] = [
         pkg="./node/",
     ),
     Mutation(
+        name="snapshot/records-configuration-in-force-not-at-boundary",
+        file="raft/snapshot.go",
+        old="""	if r.confIndex > applied {""",
+        new="""	if false {""",
+        expect="TestSnapshotRecordsTheConfigurationAtItsBoundary",
+        why="A snapshot taken while a membership change is appended but not "
+        "committed makes that change permanent: once the entry is truncated and "
+        "the log compacted, the snapshot names a configuration nobody agreed to.",
+    ),
+    Mutation(
         name="snapshot/sessions-not-captured",
         file="kvstore/kvstore.go",
         pkg="./kvstore/",
