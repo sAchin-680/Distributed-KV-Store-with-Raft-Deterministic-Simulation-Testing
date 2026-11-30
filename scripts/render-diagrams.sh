@@ -44,10 +44,15 @@ if [[ "$count" -ne "${#NAMES[@]}" ]]; then
 	exit 1
 fi
 
+# Pinned, like every other tool here. An unpinned npx run takes whatever was
+# published last, and a release that renamed a flag broke this script without a
+# single change on this side.
+MERMAID_CLI="@mermaid-js/mermaid-cli@11.4.2"
+
 for i in "${!NAMES[@]}"; do
 	name="${NAMES[$i]}"
 	echo "rendering $name"
-	npx --yes @mermaid-js/mermaid-cli \
+	npx --yes "$MERMAID_CLI" \
 		-i "$work/$i.mmd" -o "$OUT/$name.png" \
 		-w "$WIDTH" -b white >/dev/null
 done
