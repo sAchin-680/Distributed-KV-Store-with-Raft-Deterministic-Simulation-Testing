@@ -36,12 +36,12 @@ The campaign this produces:
 
 ```
 $ simctl fuzz --count=10000
-ran 10000 seeds in 3m33.927s (47 seeds/sec, 12260217 entries committed,
-                             1713813893 events)
+ran 10000 seeds in 3m22.586s (49 seeds/sec, 11517534 entries committed,
+                             1618129913 events)
 no safety violations
 ```
 
-**83 hours of simulated cluster time in under four minutes** — 1,402× real time — across 1.7 billion events, with every safety property checked after each one.
+**83 hours of simulated cluster time in under four minutes** — 1,481× real time — across 1.6 billion events, with every safety property checked after each one.
 
 ## One integer reproduces any failure
 
@@ -49,12 +49,12 @@ This is the property that makes the rest worth having.
 
 ```
 $ for i in 1 2 3; do simctl run --seed=2; done
-seed 2: ok — 169359 events in 68.713ms (30000ms virtual), 1146 entries committed
-  across 7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots
-  taken, 41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482
-  duplicated), trace 26c664211d16bfc0
-seed 2: ok — 169359 events in 68.802ms ... trace 26c664211d16bfc0
-seed 2: ok — 169359 events in 68.79ms ... trace 26c664211d16bfc0
+seed 2: ok — 216429 events in 97.419ms (30000ms virtual), 1284 entries committed
+  across 8 leader terms, 10 crashes, 9 restarts, 12 partitions, 128 snapshots
+  taken, 70 sent, 0 membership changes, 100949 msgs (4167 dropped, 1941
+  duplicated), trace ed30c5987039c5dc
+seed 2: ok — 216429 events in 94.296ms ... trace ed30c5987039c5dc
+seed 2: ok — 216429 events in 94.398ms ... trace ed30c5987039c5dc
 ```
 
 Identical event count and identical trace hash on every run. The wall-clock time
@@ -65,10 +65,10 @@ demonstration uses the negative control — durability deliberately broken, whic
 *must* produce violations:
 
 ```
-$ for i in 1 2 3; do simctl run --seed=27 --disk-loss=0.5; done
-safety violation [committed-entries-never-change] at t=26106ms (seed 27):
-  committed index 119 changed: node 1 committed term 1 (8488d043) at t=2520ms,
-  node 3 now has term 3 (c38200e5)
+$ for i in 1 2 3; do simctl run --seed=3 --disk-loss=0.5; done
+safety violation [committed-entries-never-change] at t=20111ms (seed 3):
+  committed index 178 changed: node 1 committed term 4 (e3b0c442) at t=4844ms,
+  node 4 now has term 18 (cfca584c)
 ```
 
 The same violation, at the same index, at the same millisecond, every time — on
@@ -181,11 +181,11 @@ Neither replaces the other:
 | Network | modelled | real gRPC, real kernel |
 | Storage | a map | real bbolt, real fsync |
 | Reproducible | from one integer | no |
-| Speed | 1,402× real time | real time |
+| Speed | 1,481× real time | real time |
 
 ## How the test suite is checked
 
-A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 27 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
+A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 31 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
 
 This found three. A conflict-hint test that measured nothing at all, and two pre-vote tests that were over-determined — they passed whether or not the bug they were named after was present.
 
@@ -200,8 +200,8 @@ Reproduce any of this:
 ```bash
 make fuzz FUZZ_SEEDS=10000       # the campaign
 make replay SEED=2               # one execution, exactly
-make mutation                    # 27/27, and what each models
-bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0   # the negative control: 490/1000 fail
+make mutation                    # 31/31, and what each models
+bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0   # the negative control: 710/1000 fail
 ```
 
 The negative control matters as much as the campaign. Breaking a documented assumption — losing acknowledged writes on disk — must produce violations, or the checker is not checking anything. It does.
