@@ -217,12 +217,33 @@ MUTATIONS: list[Mutation] = [
         name="session/retries-are-applied-twice",
         file="kvstore/kvstore.go",
         pkg="./kvstore/",
-        old="""	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); duplicate {""",
-        new="""	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); duplicate && false {""",
+        old="""	if result, seen := s.checkSession(cmd.ClientID, cmd.Sequence); seen {""",
+        new="""	if result, seen := s.checkSession(cmd.ClientID, cmd.Sequence); seen && false {""",
         expect="TestRetriedWriteIsAppliedOnce|TestRetriedDeleteReplaysItsOriginalAnswer",
         why="Raft applies at least once, so a retried write lands twice. The map "
         "still looks right; the client-visible history does not, and that is what "
         "a linearizability checker reads.",
+    ),
+    Mutation(
+        name="session/concurrent-writes-share-one-sequence",
+        file="kvserver/client.go",
+        pkg="./kvserver/",
+        old="""make(chan struct{}, 1)""",
+        new="""make(chan struct{}, 64)""",
+        expect="TestConcurrentWritesOnOneClientAreAllApplied",
+        why="Two goroutines sharing a client race their sequence numbers to the log. "
+        "The one that arrives second is refused, so an ordinary concurrent caller "
+        "sees its writes fail for no reason it can act on.",
+    ),
+    Mutation(
+        name="session/overtaken-write-is-acknowledged",
+        file="kvstore/session.go",
+        pkg="./kvserver/",
+        old="""		return Result{Stale: true}, true""",
+        new="""		return prev.result, true""",
+        expect="TestOvertakenWriteIsRefusedNotAcknowledged",
+        why="A write that arrives after a later one from the same client is dropped "
+        "and answered as a success. The client is told data is stored that is not.",
     ),
     Mutation(
         name="session/eviction-is-not-deterministic",

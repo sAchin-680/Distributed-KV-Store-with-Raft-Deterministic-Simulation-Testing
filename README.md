@@ -28,9 +28,9 @@ Everything below was measured, not estimated.
 | | |
 | --- | --- |
 | Simulation campaign | **10,000 seeds**, 1.7 billion events, 83 simulated hours in under 4 minutes, **0 safety violations** |
-| Real consensus bugs found | **4**, each replayable from a single integer |
-| Found by review, past the simulator | **2** snapshot bugs, plus 2 size limits that stranded followers |
-| Seeded-bug detection | **25 / 25** — the mutation gate that found 4 decorative tests |
+| Found by the simulator | a log-compaction bug at **seed 188**, reproduced exactly from that integer |
+| Found by tests and review | **6** more bugs, plus 2 size limits that stranded followers — [which layer found what](#what-found-each-bug) |
+| Seeded-bug detection | **27 / 27** — the mutation gate that found 4 decorative tests |
 | Rolling upgrade under load | 3 rollouts, **0.011–0.030% of operations unknown**, every history linearizable |
 | Quorum-loss alerting | fired in **30s**, cleared **14s** after healing, unattended |
 | GitOps drift correction | **2s**, verified by breaking a live cluster |
@@ -115,7 +115,7 @@ Four layers, each catching what the others structurally cannot.
 
 The simulator proves the *algorithm* under adversarial scheduling. The chaos rig proves the *implementation* under real gRPC deadlines, real fsyncs and real OS scheduling. Neither is redundant; each covers the other's blind spot.
 
-> A longer treatment — why ordinary testing is structurally insufficient for consensus, and what each of the four real bugs looked like — is in **[docs/what-the-simulator-catches.md](docs/what-the-simulator-catches.md)**.
+> A longer treatment — why ordinary testing is structurally insufficient for consensus, and what the bugs found here actually looked like — is in **[docs/what-the-simulator-catches.md](docs/what-the-simulator-catches.md)**.
 
 ### The simulation campaign
 
@@ -164,30 +164,38 @@ safety violation [committed-entries-never-change] at t=26106ms (seed 27):
 
 The same violation, at the same index, at the same millisecond, every time, on any machine. Add a print statement and it reappears with the print statement in it. **A randomized test that cannot do this reports failures nobody can act on.**
 
-### The four bugs it found
+### What found each bug
 
-Enabling snapshotting made the simulator fail within the first twenty seeds. Three were real defects, each only reachable once compaction existed:
+No single layer found all of them, and it is worth being exact about which did.
+
+**The simulator found one, at seed 188**, once snapshotting was enabled:
 
 | Bug | Why it hid | Consequence |
 | --- | --- | --- |
 | A delayed `AppendEntries` below the commit index was scanned for conflicts | Before compaction the scan could verify the old entries and correctly found none | An entry that is merely *unknown* is reported as *conflicting*, and the node refuses it as an attempt to overwrite its committed prefix |
+
+**Two more came out of building snapshotting**, in code the simulator does not run — it replaces bbolt with a map and the node driver with its own loop. Both were unreachable until compaction existed:
+
+| Bug | Why it hid | Consequence |
+| --- | --- | --- |
 | The bbolt store conflated the log floor with the snapshot boundary | They are the same until a leader keeps a tail of entries past the snapshot | `Compact` decides it has already run and silently does nothing — the log grows for ever behind a snapshot that claimed to have shortened it |
 | A node restarting never restored its state machine from its own snapshot | Without compaction, a restart replays the whole log and gets there anyway | The node comes back holding a fraction of its state, silently |
 
-The first was reported as **seed 188** and reproduced exactly from that integer throughout diagnosis. A fourth, found earlier: a refused pre-vote replied with the *hypothetical* term it had been asked about, so a node declining to disrupt the cluster handed the candidate exactly the inflated term pre-vote exists to prevent. All four are now regression-tested and seeded into the mutation suite.
+**A handwritten unit test found one**, before the simulator existed: a refused pre-vote replied with the *hypothetical* term it had been asked about, so a node declining to disrupt the cluster handed the candidate exactly the inflated term pre-vote exists to prevent.
 
-A fifth failure — eleven seeds reporting state machine divergence — turned out to be the simulator's own model, not a Raft defect. Recorded as such rather than counted as a find.
+Eleven seeds reporting state machine divergence turned out to be the simulator's own model, not a Raft defect. Recorded as such rather than counted as a find.
 
-### Two it did not find
+**Review found three**, by reading the code against the paper and against its own documentation, after every automated layer had passed:
 
-Both were found later, by reading the snapshot path against the paper, and both are fixed, regression-tested and seeded into the mutation suite.
-
-| Bug | Why the simulator missed it | Consequence |
+| Bug | Why testing missed it | Consequence |
 | --- | --- | --- |
 | The state machine snapshot left out client sessions | The simulator applies entries to its own model and never runs the KV store | A restored replica applies a retry the others recognize as a duplicate; after a later write to the same key, replicas disagree with an identical log |
 | A snapshot recorded the configuration in force, not the one at its boundary | In reach, but 10,000 seeds never produced an uncommitted change, a snapshot under it, a truncation, and nothing later to supersede it | An uncommitted membership becomes permanent once the log behind it is compacted |
+| Goroutines sharing one client lost writes that had been acknowledged | The simulator never runs the client, and every chaos worker had a client of its own | A write overtaken by a later one was dropped as a duplicate and answered OK — 144 to 183 of 400 writes, across three runs of the reproduction |
 
-The first is the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
+All seven are fixed, regression-tested and seeded into the mutation suite.
+
+The first and third are the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
 
 ### The checker is validated against a real violation
 
@@ -217,7 +225,7 @@ Five containers, `tc`/`netem` applying 60ms ±40ms delay, 3% loss and 5% reorder
 
 ### Mutation testing
 
-`make mutation` seeds **25 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes 49s, most of it the baseline run of the full suite it does first, and it gates CI.
+`make mutation` seeds **27 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes 49s, most of it the baseline run of the full suite it does first, and it gates CI.
 
 A passing test proves nothing until you have watched it fail. This caught **three decorative tests**: tests that passed even with the bug they were named after present. One example — the pre-vote lease test left `LastLogIndex` at zero, so the election restriction was doing the refusing and the lease check could have been deleted without the test noticing.
 
@@ -227,7 +235,7 @@ The gate had a hole of its own, and it hid a fourth. A mutation was judged by th
 
 ## Performance
 
-Core-only numbers: no disk, no network, no goroutines. They say how much headroom the algorithm leaves, not what a cluster sustains — a real deployment is bounded by fsync and network round trips. Apple M4 Pro, Go 1.25.1, median of 3 runs. Reproduce with `make bench`.
+Core-only numbers: no disk, no network, no goroutines. They say how much headroom the algorithm leaves, not what a cluster sustains — a real deployment is bounded by fsync and network round trips, and [measured end to end](#what-fsync-costs-end-to-end) it is slower by orders of magnitude. Apple M4 Pro, Go 1.25.1, median of 3 runs. Reproduce with `make bench`.
 
 | | |
 | --- | --- |
@@ -248,6 +256,19 @@ Repairing a follower whose log diverged by 200 entries across 2 terms, measured 
 | Backing up one index at a time | 204 | 140 µs |
 
 34× fewer round trips. Those are *network* round trips in a real cluster: at 1ms RTT it is the difference between a 6ms rejoin and a 204ms one.
+
+### What fsync costs, end to end
+
+Three `raftd` processes on one Mac, sharing one SSD, driven with writes only by `chaosctl`:
+
+| | Writes/sec |
+| --- | --- |
+| 1 client | 23 |
+| 8 clients | 28 |
+| 32 clients | 29 |
+| 8 clients, fsync off (unsafe) | 1,200 |
+
+One run each, 20 seconds (10 with fsync off). More clients barely help, because every proposal is its own append and its own fsync. The rolling upgrades below ran at 440–575 writes/sec in Linux containers; the likely reason is a much cheaper fsync there, but that has not been measured. [ADR-0002](docs/adr/0002-synchronous-persistence.md) has the reasoning and what to do about it.
 
 ### What a snapshot costs
 
@@ -562,9 +583,9 @@ scripts/         determinism guards and the mutation suite
 | | |
 | --- | --- |
 | [Architecture](docs/architecture.md) | package layout and the pure-core design |
-| [What the simulator catches](docs/what-the-simulator-catches.md) | why ordinary testing is structurally insufficient for consensus, what the four real bugs looked like, and the two it missed |
+| [What the simulator catches](docs/what-the-simulator-catches.md) | why ordinary testing is structurally insufficient for consensus, what the real bugs looked like, and which layer found each |
 | [ADR-0001](docs/adr/0001-pure-deterministic-core.md) | why the consensus core has no clock, I/O or goroutines |
-| [ADR-0002](docs/adr/0002-synchronous-persistence.md) | what fsync costs, measured, and the ceiling it sets |
+| [ADR-0002](docs/adr/0002-synchronous-persistence.md) | what fsync costs, measured on its own and end to end, and why writes are bounded by it |
 | [ADR-0003](docs/adr/0003-read-index.md) | why the obvious read is wrong, and why not a leader lease |
 | [ADR-0004](docs/adr/0004-statefulset-not-deployment.md) | what a Deployment breaks, and the two settings that are required rather than preferred |
 | [ADR-0005](docs/adr/0005-snapshot-size.md) | snapshots of any size: chunked transfer, and the measured stall of taking one |
@@ -593,7 +614,7 @@ Complete. Every row below was finished against an explicit exit criterion with a
 | ✅ | Chunked snapshot transfer, and messages bounded in bytes |
 | ✅ | Joint-consensus membership changes |
 | ✅ | `tc`/`netem` chaos and linearizability checking |
-| ✅ | Randomized testing at scale, with bugs found and documented |
+| ✅ | Randomized testing at scale, with every bug traced to the layer that found it |
 | ✅ | Prometheus metrics, health endpoints, Helm chart, Kubernetes deployment |
 | ✅ | Rolling upgrade under load, measured against a live cluster |
 | ✅ | Prometheus rules, Alertmanager, Grafana dashboard, alerts fired on purpose |

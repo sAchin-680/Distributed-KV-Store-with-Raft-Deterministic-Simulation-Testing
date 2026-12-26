@@ -79,7 +79,10 @@ func TestRetriedDeleteReplaysItsOriginalAnswer(t *testing.T) {
 
 // A stale retry of an older request must not be re-applied either, or a
 // long-delayed duplicate overwrites newer data.
-func TestOutOfOrderRetryIsAlsoDeduplicated(t *testing.T) {
+// A command older than the last one applied must not overwrite newer data, and
+// must not be answered as though it had been applied. The store cannot tell a
+// late duplicate from a write that was overtaken and never happened.
+func TestSequenceBelowTheLastIsStaleNotADuplicate(t *testing.T) {
 	s := kvstore.New()
 	const client = 3
 
@@ -87,9 +90,9 @@ func TestOutOfOrderRetryIsAlsoDeduplicated(t *testing.T) {
 	apply(t, s, 2, sessionSet(t, client, 2, "k", "second"))
 
 	// The original attempt at sequence 1 finally arrives.
-	replay := apply(t, s, 3, sessionSet(t, client, 1, "k", "first"))
-	if !replay.Duplicate {
-		t.Error("an out-of-order retry was applied")
+	late := apply(t, s, 3, sessionSet(t, client, 1, "k", "first"))
+	if !late.Stale || late.Duplicate {
+		t.Errorf("result is %+v, want it reported as stale and not as a duplicate", late)
 	}
 	if v, _ := s.Get([]byte("k")); string(v) != "second" {
 		t.Errorf("value is %q, want \"second\" — a late duplicate overwrote newer data", v)

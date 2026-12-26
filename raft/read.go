@@ -42,7 +42,7 @@ type readRequest struct {
 // idle cluster look identical. Meanwhile the other side elected a new leader and
 // has been committing writes for some time. The old leader will happily serve
 // reads from a state machine that stopped advancing, with no error and no
-// warning, until its own election timeout eventually fires.
+// warning, until a message from a later term reaches it.
 //
 // # What this does instead
 //

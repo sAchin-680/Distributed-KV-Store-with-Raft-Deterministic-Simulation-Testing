@@ -242,6 +242,15 @@ func (s *Server) propose(ctx context.Context, cmd []byte) (node.Result, error) {
 	if err != nil {
 		return node.Result{}, s.writeError(ctx, err)
 	}
+	// Committed, but refused by the state machine because a later write from the
+	// same session was applied first. Answering OK here would acknowledge a
+	// write that may never have happened. Aborted, so that a client does not
+	// mistake it for a redirect and retry something that can never succeed.
+	if r, ok := result.Response.(kvstore.Result); ok && r.Stale {
+		return node.Result{}, status.Error(codes.Aborted,
+			"a later write from this session was already applied, so this one was "+
+				"not; a session allows one outstanding write at a time")
+	}
 	return result, nil
 }
 

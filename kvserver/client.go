@@ -31,6 +31,12 @@ import (
 // retrying. That is what makes a retry safe: Raft applies a command at least
 // once, so without it a retried write can be applied twice, and a history with
 // a duplicated write is not linearizable even though the map looks fine.
+//
+// A Client is safe for concurrent use. Writes on a registered client go out one
+// at a time, because a session is a single sequence: the cluster remembers only
+// the last write it applied for each client, so a write overtaken by a later one
+// could never be applied. Callers that want writes in parallel should use a
+// Client each. Reads, and writes without a session, are not serialized.
 type Client struct {
 	endpoints []string
 
@@ -41,6 +47,10 @@ type Client struct {
 
 	clientID atomic.Uint64
 	sequence atomic.Uint64
+
+	// writing is held by the one session write in flight. A channel rather than
+	// a mutex, so a caller waiting its turn still honours its context.
+	writing chan struct{}
 
 	// MaxAttempts bounds redirects and retries for one call.
 	MaxAttempts int
@@ -65,6 +75,7 @@ func NewClient(endpoints ...string) (*Client, error) {
 	return &Client{
 		endpoints:   endpoints,
 		conns:       make(map[string]*grpc.ClientConn, len(endpoints)),
+		writing:     make(chan struct{}, 1),
 		MaxAttempts: 2*len(endpoints) + 2,
 		RetryDelay:  defaultRetryDelay,
 	}, nil
@@ -144,23 +155,38 @@ func (c *Client) Register(ctx context.Context) (uint64, error) {
 	return id, nil
 }
 
-// session returns the session for one logical request. Called once per
-// operation, not once per attempt: every retry of the same operation must carry
-// the same sequence number, or it is a different request as far as the state
-// machine is concerned and gets applied again.
-func (c *Client) session() *kvpb.Session {
+// beginWrite returns the session for one logical request, and a function to call
+// once that request is finished. Called once per operation, not once per
+// attempt: every retry of the same operation must carry the same sequence
+// number, or it is a different request as far as the state machine is concerned
+// and gets applied again.
+//
+// It waits for any earlier session write to finish before taking a number, so
+// sequence numbers reach the log in the order they were issued.
+func (c *Client) beginWrite(ctx context.Context) (*kvpb.Session, func(), error) {
 	id := c.clientID.Load()
 	if id == 0 {
-		return nil
+		return nil, func() {}, nil
 	}
-	return &kvpb.Session{ClientId: id, SequenceNum: c.sequence.Add(1)}
+	select {
+	case c.writing <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	done := func() { <-c.writing }
+	return &kvpb.Session{ClientId: id, SequenceNum: c.sequence.Add(1)}, done, nil
 }
 
 // Set writes a key.
 func (c *Client) Set(ctx context.Context, key, value []byte) (uint64, error) {
-	session := c.session()
+	session, done, err := c.beginWrite(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+
 	var index uint64
-	err := c.call(ctx, func(ctx context.Context, conn *grpc.ClientConn) error {
+	err = c.call(ctx, func(ctx context.Context, conn *grpc.ClientConn) error {
 		resp, err := kvpb.NewKVClient(conn).Set(ctx, &kvpb.SetRequest{
 			Session: session, Key: key, Value: value,
 		})
@@ -175,9 +201,14 @@ func (c *Client) Set(ctx context.Context, key, value []byte) (uint64, error) {
 
 // Delete removes a key, reporting whether it was there.
 func (c *Client) Delete(ctx context.Context, key []byte) (bool, error) {
-	session := c.session()
+	session, done, err := c.beginWrite(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+
 	var existed bool
-	err := c.call(ctx, func(ctx context.Context, conn *grpc.ClientConn) error {
+	err = c.call(ctx, func(ctx context.Context, conn *grpc.ClientConn) error {
 		resp, err := kvpb.NewKVClient(conn).Delete(ctx, &kvpb.DeleteRequest{
 			Session: session, Key: key,
 		})
