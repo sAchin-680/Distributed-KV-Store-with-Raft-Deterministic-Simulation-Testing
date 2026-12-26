@@ -4,6 +4,9 @@
 
 Accepted, with a measured margin and a planned revisit.
 
+Amended 2026-12-27: heartbeats now travel between the chunks of a snapshot, which
+[check-quorum](0006-check-quorum.md) depends on.
+
 ## Context
 
 A snapshot is the whole state machine, and nothing bounds the state machine's
@@ -67,12 +70,11 @@ untouched by either change.
   start losing its leadership to it.
 - The state machine is entirely in memory, and a snapshot briefly needs a second
   copy of it, serialized.
-- Chunks go out back to back, so heartbeats to the follower receiving them wait
-  behind the transfer, and the follower hears nothing until the last chunk
-  lands. A transfer slower than an election timeout makes that follower time
-  out. Pre-vote is what keeps this harmless: its straw poll is refused by peers
-  that still hear from the leader, so it cannot depose anyone, and the arriving
-  snapshot makes it a follower again.
+- Heartbeats have to travel between the chunks. Queued behind the whole transfer,
+  they left the follower hearing nothing until the last chunk landed, and with
+  [check-quorum](0006-check-quorum.md) that silence could cost the leader its
+  quorum. The transport now sends whatever is waiting after each chunk, so the
+  longest wait is one chunk rather than one snapshot.
 - A transfer interrupted partway restarts from the beginning. Resuming from an
   offset would need the follower to report what it holds, which is more protocol
   than a rare event justifies.

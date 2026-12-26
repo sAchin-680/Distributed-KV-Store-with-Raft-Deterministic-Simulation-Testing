@@ -189,7 +189,10 @@ func (r *RawNode) refreshProgress() {
 		if _, ok := r.progress[id]; ok {
 			continue
 		}
-		pr := &Progress{Next: next}
+		// Counted as active until the next check. A member added late in the
+		// interval has had no chance to answer, and must not cost the leader its
+		// office for that.
+		pr := &Progress{Next: next, Active: true}
 		if id == r.id {
 			pr.Match = r.log.lastIndex()
 		}

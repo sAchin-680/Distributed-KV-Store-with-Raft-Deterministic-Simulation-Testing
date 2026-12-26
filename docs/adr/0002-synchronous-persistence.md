@@ -4,6 +4,9 @@
 
 Accepted, with a measured cost and a planned revisit.
 
+Corrected 2026-12-27: 125 writes per second was called a hard ceiling for the
+system. It is one append on one disk; end-to-end measurements were added.
+
 ## Context
 
 Raft's safety argument depends on an ordering: a vote or an appended entry must

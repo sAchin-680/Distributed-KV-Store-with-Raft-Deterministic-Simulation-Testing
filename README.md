@@ -27,10 +27,10 @@ Everything below was measured, not estimated.
 
 | | |
 | --- | --- |
-| Simulation campaign | **10,000 seeds**, 1.7 billion events, 83 simulated hours in under 4 minutes, **0 safety violations** |
+| Simulation campaign | **10,000 seeds**, 1.6 billion events, 83 simulated hours in under 4 minutes, **0 safety violations** |
 | Found by the simulator | a log-compaction bug at **seed 188**, reproduced exactly from that integer |
 | Found by tests and review | **6** more bugs, plus 2 size limits that stranded followers — [which layer found what](#what-found-each-bug) |
-| Seeded-bug detection | **27 / 27** — the mutation gate that found 4 decorative tests |
+| Seeded-bug detection | **31 / 31** — the mutation gate that found 4 decorative tests |
 | Rolling upgrade under load | 3 rollouts, **0.011–0.030% of operations unknown**, every history linearizable |
 | Quorum-loss alerting | fired in **30s**, cleared **14s** after healing, unattended |
 | GitOps drift correction | **2s**, verified by breaking a live cluster |
@@ -84,7 +84,7 @@ flowchart LR
     S3 --> P3["time.Now"] & M3["virtual clock"]
 
     P1 & P2 & P3 --> PROD["<b>Production</b><br/>real network, real fsync"]
-    M1 & M2 & M3 --> SIM["<b>Simulation</b><br/>1,402× real time, replayable"]
+    M1 & M2 & M3 --> SIM["<b>Simulation</b><br/>1,481× real time, replayable"]
 
     classDef prod fill:#1a7f37,stroke:#116329,color:#fff
     classDef sim fill:#9a6700,stroke:#7d4e00,color:#fff
@@ -122,20 +122,20 @@ The simulator proves the *algorithm* under adversarial scheduling. The chaos rig
 ```console
 $ simctl fuzz --count=10000
 fuzzing seeds 1..10000 across 12 workers (5 nodes, 30000ms virtual each)
-ran 10000 seeds in 3m33.927s (47 seeds/sec, 12260217 entries committed,
-                             1713813893 events)
+ran 10000 seeds in 3m22.586s (49 seeds/sec, 11517534 entries committed,
+                             1618129913 events)
 no safety violations
 ```
 
 | | |
 | --- | --- |
 | Seeds | 10,000 |
-| Simulated events | 1,713,813,893 |
-| Entries committed | 12,260,217 |
-| Cluster time simulated | **83.3 hours in 3m34s** — 1,402× real time |
+| Simulated events | 1,618,129,913 |
+| Entries committed | 11,517,534 |
+| Cluster time simulated | **83.3 hours in 3m23s** — 1,481× real time |
 | Safety violations | **0** |
 
-Every feature is exercised throughout rather than mentioned. Averaged over all 10,000 thirty-second runs, each one takes **106 snapshots**, transfers **83** to followers that fell behind the start of the leader's log, and performs **3.9 membership changes** — while suffering 14.3 crashes, 11.0 partitions and 6.3 leader terms, and losing 3,931 of its 78,883 messages.
+Every feature is exercised throughout rather than mentioned. Averaged over all 10,000 thirty-second runs, each one takes **99 snapshots**, transfers **61** to followers that fell behind the start of the leader's log, and performs **3.3 membership changes** — while suffering 14.4 crashes, 11.0 partitions and 10.1 leader terms, and losing 3,229 of its 73,865 messages.
 
 Checked after every single event: at most one leader per term, no committed entry ever changes, commit index never decreases, applied never exceeds committed. At the end of each run: log matching pairwise across all nodes, and no two nodes having applied a different command at the same position.
 
@@ -143,12 +143,12 @@ Checked after every single event: at most one leader per term, no committed entr
 
 ```console
 $ for i in 1 2 3; do simctl run --seed=2; done
-seed 2: ok — 169359 events in 68.713ms (30000ms virtual), 1146 entries committed
-  across 7 leader terms, 15 crashes, 14 restarts, 10 partitions, 102 snapshots
-  taken, 41 sent, 4 membership changes, 77639 msgs (3523 dropped, 1482
-  duplicated), trace 26c664211d16bfc0
-seed 2: ok — 169359 events in 68.802ms ... trace 26c664211d16bfc0
-seed 2: ok — 169359 events in 68.79ms ... trace 26c664211d16bfc0
+seed 2: ok — 216429 events in 97.419ms (30000ms virtual), 1284 entries committed
+  across 8 leader terms, 10 crashes, 9 restarts, 12 partitions, 128 snapshots
+  taken, 70 sent, 0 membership changes, 100949 msgs (4167 dropped, 1941
+  duplicated), trace ed30c5987039c5dc
+seed 2: ok — 216429 events in 94.296ms ... trace ed30c5987039c5dc
+seed 2: ok — 216429 events in 94.398ms ... trace ed30c5987039c5dc
 ```
 
 Identical event count and identical trace hash on every run. The wall-clock time differs because it is the only thing not simulated.
@@ -156,10 +156,10 @@ Identical event count and identical trace hash on every run. The wall-clock time
 A *failure* is pinned the same way. Seeds that once failed now pass, so the demonstration uses the negative control — durability deliberately broken, which **must** produce violations:
 
 ```console
-$ for i in 1 2 3; do simctl run --seed=27 --disk-loss=0.5; done
-safety violation [committed-entries-never-change] at t=26106ms (seed 27):
-  committed index 119 changed: node 1 committed term 1 (8488d043) at t=2520ms,
-  node 3 now has term 3 (c38200e5)
+$ for i in 1 2 3; do simctl run --seed=3 --disk-loss=0.5; done
+safety violation [committed-entries-never-change] at t=20111ms (seed 3):
+  committed index 178 changed: node 1 committed term 4 (e3b0c442) at t=4844ms,
+  node 4 now has term 18 (cfca584c)
 ```
 
 The same violation, at the same index, at the same millisecond, every time, on any machine. Add a print statement and it reappears with the print statement in it. **A randomized test that cannot do this reports failures nobody can act on.**
@@ -201,7 +201,7 @@ The first and third are the gap the chaos layer exists for, landing somewhere th
 
 Ten thousand clean runs prove nothing until the instrument is shown to detect what it is looking for. A checker that never fires is indistinguishable from a broken one.
 
-Raft's safety argument assumes a node's term and vote survive a crash. `--disk-loss=0.5` removes that assumption, which **must** produce safety violations. It does, in **490 of 1,000 seeds**, caught two independent ways: the simulator's checker in 436 (311 committed entries that changed, 124 state machines that disagree, one term with two leaders), and the core itself in the other 54, refusing to compute a commit over an entry it does not hold.
+Raft's safety argument assumes a node's term and vote survive a crash. `--disk-loss=0.5` removes that assumption, which **must** produce safety violations. It does, in **710 of 1,000 seeds**, caught two independent ways: the simulator's checker in 659 (463 committed entries that changed, 192 state machines that disagree, four terms with two leaders), and the core itself in the other 51, refusing to compute a commit over an entry it does not hold.
 
 ### Chaos and linearizability
 
@@ -225,7 +225,7 @@ Five containers, `tc`/`netem` applying 60ms ±40ms delay, 3% loss and 5% reorder
 
 ### Mutation testing
 
-`make mutation` seeds **27 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes 49s, most of it the baseline run of the full suite it does first, and it gates CI.
+`make mutation` seeds **31 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes about a minute, most of it the baseline run of the full suite it does first, and it gates CI.
 
 A passing test proves nothing until you have watched it fail. This caught **three decorative tests**: tests that passed even with the bug they were named after present. One example — the pre-vote lease test left `LastLogIndex` at zero, so the election restriction was doing the refusing and the lease check could have been deleted without the test noticing.
 
@@ -243,8 +243,8 @@ Core-only numbers: no disk, no network, no goroutines. They say how much headroo
 | Commit round, 5-node cluster | 3.31 µs — **302k commits/sec** |
 | Steady-state heartbeat, 3-node | 654 ns |
 | Leader election from cold start | **12.1 logical ticks** on average with 3 nodes, 11.2 with 5 |
-| Statement coverage of the core | 73.9% |
-| Test-to-code ratio | 1.00 : 1 |
+| Statement coverage of the core | 74.8% |
+| Test-to-code ratio | 1.01 : 1 |
 
 ### What the conflict-hint optimization is worth
 
@@ -280,7 +280,7 @@ The driver serializes and persists a snapshot on its run goroutine, where nothin
 | 100,000 | 10.9 MiB | 18 ms | 13 ms | ~31 ms |
 | 1,000,000 | 108.8 MiB | 259 ms | 46 ms | **~305 ms** |
 
-A third of the shortest election timeout at a million keys, growing linearly. The transfer has no such limit: a snapshot over 1 MiB travels as chunks the transport reassembles, so the core still sends one message. [ADR-0005](docs/adr/0005-snapshot-size.md) records the margin and what to change when it runs out.
+A third of the shortest election timeout at a million keys, growing linearly. The transfer has no such limit: a snapshot over 1 MiB travels as chunks the transport reassembles, so the core still sends one message, and heartbeats travel between the chunks so a slow transfer does not look like a lost follower. [ADR-0005](docs/adr/0005-snapshot-size.md) records the margin and what to change when it runs out.
 
 ---
 
@@ -589,6 +589,7 @@ scripts/         determinism guards and the mutation suite
 | [ADR-0003](docs/adr/0003-read-index.md) | why the obvious read is wrong, and why not a leader lease |
 | [ADR-0004](docs/adr/0004-statefulset-not-deployment.md) | what a Deployment breaks, and the two settings that are required rather than preferred |
 | [ADR-0005](docs/adr/0005-snapshot-size.md) | snapshots of any size: chunked transfer, and the measured stall of taking one |
+| [ADR-0006](docs/adr/0006-check-quorum.md) | why a leader that loses its quorum has to stand down, and what that costs |
 | [Chaos runs](docs/chaos-runs/) | histories recorded under real network faults, including the run that stayed undecided |
 | [Rolling upgrade](docs/rollout/) | replacing every node under load, and the sixteen operations it cost |
 | [Monitoring](deploy/monitoring/) | what to alert on in a consensus cluster, and why pod health is the wrong signal |
@@ -605,7 +606,7 @@ Complete. Every row below was finished against an explicit exit criterion with a
 | --- | --- |
 | ✅ | Build tooling, protobuf codegen, CI, determinism guards, mutation gate |
 | ✅ | Core types, the log, cluster configuration, storage contract |
-| ✅ | Leader election — election restriction, pre-vote |
+| ✅ | Leader election — election restriction, pre-vote, check-quorum |
 | ✅ | Log replication — log matching and the commit rule |
 | ✅ | Deterministic simulator, fault injection, safety checker, `simctl` |
 | ✅ | bbolt storage, gRPC transport, node driver, `raftd` |

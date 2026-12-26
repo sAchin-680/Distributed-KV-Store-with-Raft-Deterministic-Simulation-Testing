@@ -42,7 +42,8 @@ type readRequest struct {
 // idle cluster look identical. Meanwhile the other side elected a new leader and
 // has been committing writes for some time. The old leader will happily serve
 // reads from a state machine that stopped advancing, with no error and no
-// warning, until a message from a later term reaches it.
+// warning, until checkQuorum notices the silence — up to two election timeouts
+// in which every answer it gives may be wrong.
 //
 // # What this does instead
 //
