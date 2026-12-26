@@ -510,7 +510,12 @@ func (pc *peerConn) pump(client raftpb.RaftClient) error {
 				pc.log.Warn("dropping unencodable message", "error", err)
 				continue
 			}
-			for _, p := range parts {
+			for i, p := range parts {
+				if i > 0 {
+					if err := pc.sendWaiting(stream); err != nil {
+						return err
+					}
+				}
 				if err := stream.Send(p); err != nil {
 					// Put nothing back: by the time a new stream is open this
 					// message is stale, and Raft's own retry will produce a
@@ -521,4 +526,32 @@ func (pc *peerConn) pump(client raftpb.RaftClient) error {
 			}
 		}
 	}
+}
+
+// sendWaiting sends what was queued behind a snapshot, between two of its
+// chunks.
+//
+// A large snapshot can take longer than an election timeout. Heartbeats that
+// waited for its last chunk would leave the follower hearing nothing, and the
+// leader hearing nothing back, for the whole transfer.
+//
+// Only what is already queued is sent, so a busy leader cannot hold up the
+// snapshot indefinitely. Another snapshot is dropped: chunks of two would
+// interleave and neither would arrive, and the leader retries if this one fails.
+func (pc *peerConn) sendWaiting(stream grpc.ClientStreamingClient[raftpb.RaftMessage, raftpb.DeliverAck]) error {
+	for range len(pc.outbox) {
+		m := <-pc.outbox
+		if m.Type == raft.MsgSnapshotReq {
+			continue
+		}
+		p, err := toProto(m)
+		if err != nil {
+			pc.log.Warn("dropping unencodable message", "error", err)
+			continue
+		}
+		if err := stream.Send(p); err != nil {
+			return fmt.Errorf("sending %s: %w", m.Type, err)
+		}
+	}
+	return nil
 }

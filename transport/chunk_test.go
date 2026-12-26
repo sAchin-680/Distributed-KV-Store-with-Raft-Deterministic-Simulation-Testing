@@ -220,3 +220,31 @@ func sendUntilDeliveredWithin(t *testing.T, from, to Transport, m raft.Message, 
 		}
 	}
 }
+
+// A heartbeat queued behind a large snapshot must not wait for its last chunk.
+func TestHeartbeatsTravelBetweenSnapshotChunks(t *testing.T) {
+	a, b := newPair(t)
+
+	// Wait for the stream. This is resent until it lands, so copies of it can
+	// still be arriving below; the term tells them apart.
+	probe := raft.Message{Type: raft.MsgAppendReq, From: 1, To: 2, Term: 1}
+	sendUntilDelivered(t, a, b, probe)
+
+	heartbeat := raft.Message{Type: raft.MsgAppendReq, From: 1, To: 2, Term: 7}
+	a.Send(snapshotMessage(64 << 20))
+	a.Send(heartbeat)
+
+	next := func() raft.Message {
+		for {
+			if m := recvWithin(t, b, 30*time.Second); m.Term != probe.Term {
+				return m
+			}
+		}
+	}
+	if m := next(); m.Type != raft.MsgAppendReq {
+		t.Fatalf("%s arrived first, want the heartbeat sent during the transfer", m.Type)
+	}
+	if m := next(); m.Type != raft.MsgSnapshotReq || len(m.Snapshot.Data) != 64<<20 {
+		t.Fatalf("%s arrived second, want the snapshot intact", m.Type)
+	}
+}
