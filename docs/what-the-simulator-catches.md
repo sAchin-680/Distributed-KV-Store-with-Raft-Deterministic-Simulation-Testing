@@ -2,7 +2,7 @@
 
 A consensus bug does not announce itself. It is a stale read served once, under a partition that healed a second later. It is a committed entry quietly replaced during an election nobody noticed. By the time anything is visibly wrong, the evidence is gone — the partition is over, the leader has changed, and the logs show a cluster that looks fine.
 
-This is a note about why that makes ordinary testing insufficient for this class of system, and what the four real bugs found here actually looked like.
+This is a note about why that makes ordinary testing insufficient for this class of system, and what the real bugs found here actually looked like — including the ones the simulator did not find.
 
 ## The problem with testing consensus normally
 
@@ -76,11 +76,23 @@ any machine, indefinitely. Add a print statement and it reappears with the print
 statement in it. A randomized test that cannot do this reports failures nobody
 can act on.
 
-## The four bugs
+## The bugs, and what found each
 
-Each of these is a real defect in this implementation. None would have been found by an integration test on a healthy network, and each is now a named regression test and a seeded mutation.
+Each of these is a real defect in this implementation, and each is now a named regression test and a seeded mutation. They are not all the simulator's. One is; the others are here because where a bug was found says as much about the testing as the bug does.
+
+| Bug | Found by |
+| --- | --- |
+| Delayed append scanned for conflicts after compaction | the simulator, seed 188 |
+| Refused pre-vote handed out an inflated term | a handwritten unit test, before the simulator existed |
+| Log floor conflated with the snapshot boundary | building snapshotting, in bbolt code the simulator does not run |
+| State machine not restored on restart | building snapshotting, in driver code the simulator does not run |
+| Snapshot left out client sessions | review |
+| Snapshot recorded the wrong configuration | review |
+| Shared client lost acknowledged writes | review |
 
 ### A refused pre-vote handed the candidate an inflated term
+
+Found by a handwritten test asserting that the leader must still be leader, at the same term, after a partitioned node returns. The simulator did not exist yet.
 
 Pre-vote exists to stop a partitioned node from disrupting a healthy cluster. A node that cannot reach anyone asks "would you vote for me at term+1?" before actually incrementing its term — so when the partition heals, it has not forced a pointless election.
 
@@ -94,15 +106,19 @@ Found at **seed 188**, and reproduced exactly from that integer throughout diagn
 
 An `AppendEntries` delayed long enough to arrive after the receiver had compacted its log was checked for conflicts against entries that no longer existed. An entry that is merely *unknown* was reported as *conflicting*, and the node refused it as an attempt to overwrite its committed prefix.
 
-Before compaction existed, this code was correct: the old entries were still there, the scan verified them, and it correctly found no conflict. Compaction is what turned a valid check into an invalid one, and the bug only appears when a message is delayed *across* a compaction — which needs a log long enough to compact and a message delayed long enough to span it. On a real network, essentially never. In virtual time, within the first twenty seeds.
+Before compaction existed, this code was correct: the old entries were still there, the scan verified them, and it correctly found no conflict. Compaction is what turned a valid check into an invalid one, and the bug only appears when a message is delayed *across* a compaction — which needs a log long enough to compact and a message delayed long enough to span it. On a real network, essentially never. In virtual time, at seed 188.
 
 ### The storage layer conflated the log floor with the snapshot boundary
+
+Not a simulator find: it runs on a map, not on bbolt.
 
 These are the same number right up until a leader keeps a tail of entries past the snapshot it has taken. Once they diverged, `Compact` concluded it had already run and silently did nothing.
 
 Nothing failed. No error was returned, no assertion fired. The log grew forever behind a snapshot that claimed to have shortened it — a disk-space leak that would take days to notice in production and is invisible to any test that does not specifically check the log actually got shorter.
 
 ### A restarting node never restored its state machine from its own snapshot
+
+Not a simulator find either: this is the node driver, which the simulator replaces.
 
 Without compaction, a restarting node replays its entire log and arrives at the right state anyway. That is why this hid: the code path was wrong and the outcome was right, for as long as nothing was ever discarded.
 
@@ -118,10 +134,10 @@ It is recorded here as what it was. A tool that reports its own bugs as findings
 
 The simulator proves things about the *algorithm*. It says nothing about the implementation around it, because it replaces gRPC with an in-memory queue, bbolt with a map, and the Go scheduler with a single-threaded loop. Bugs in any of those are invisible to it — by construction, since removing them is what makes it deterministic.
 
-### Two bugs it did not find
+### Three bugs no test found
 
-Both were found later by reading the snapshot path against the paper, not by
-any test. One sat outside what the simulator runs; the other was inside it.
+All three were found later, by reading the code. Two sat outside what the
+simulator runs; the other was inside it.
 
 **The state machine snapshot left out client sessions.** Sessions decide what a
 retried write does, so they are replicated state as much as the keys are. A node
@@ -143,6 +159,17 @@ change, a snapshot taken under it, a truncation, and no later change to
 supersede it. A randomized search finds what its fault distribution makes
 likely, not everything that is possible.
 
+**Goroutines sharing one client lost writes.** The state machine remembers only
+the last sequence number each client used, and treated anything lower as a
+duplicate. Two writes in flight on one client can reach the log in either order,
+so the overtaken one was dropped — and acknowledged, with the stored answer of a
+different command. Eight goroutines making 400 writes lost between 144 and 183
+of them, with no error. The chaos runs could have seen this and did not, because
+every worker was given a client of its own: the harness used the client the way
+its author would, not every way its API allowed. Writes on a session are now
+serialized by the client, and an overtaken one is refused rather than
+acknowledged.
+
 That gap is covered separately, by running a real cluster in containers under `tc`/`netem` packet loss and `iptables` partitions, recording every client operation, and checking the resulting history is linearizable with Porcupine. Those runs cannot be replayed — the faults are real and the scheduling is the kernel's — but they see everything the simulator's stand-ins hide.
 
 Neither replaces the other:
@@ -158,7 +185,7 @@ Neither replaces the other:
 
 ## How the test suite is checked
 
-A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 25 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
+A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 27 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
 
 This found three. A conflict-hint test that measured nothing at all, and two pre-vote tests that were over-determined — they passed whether or not the bug they were named after was present.
 
@@ -173,7 +200,7 @@ Reproduce any of this:
 ```bash
 make fuzz FUZZ_SEEDS=10000       # the campaign
 make replay SEED=2               # one execution, exactly
-make mutation                    # 25/25, and what each models
+make mutation                    # 27/27, and what each models
 bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0   # the negative control: 490/1000 fail
 ```
 

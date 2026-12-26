@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, with a measured ceiling and a planned revisit.
+Accepted, with a measured cost and a planned revisit.
 
 ## Context
 
@@ -59,11 +59,34 @@ capacity, and must not be quoted as system throughput.
 appending one, for 124× the throughput. The cost is dominated entirely by the
 fsync, not by the bytes.
 
-**Therefore the synchronous design has a hard ceiling of about 125 writes per
-second**, because each `Propose` triggers its own append and therefore its own
-fsync. That number is fine for configuration data, cluster metadata, service
-discovery, leader election — the workloads Raft is usually deployed for. It is
-not fine for a high-throughput store, and it would be dishonest to present it as
+**Therefore write throughput is bounded by fsync, and 125 per second is not
+that bound.** It is one append at a time on one disk. Each `Propose` triggers its
+own append and so its own fsync, and the leader pays a second one when the commit
+index advances, because the hard state records it. The followers pay the same.
+
+Measured end to end — three `raftd` processes on the same Mac, sharing its one
+SSD, writes only, one run each:
+
+| Clients | Writes/sec |
+| --- | --- |
+| 1 | 23 |
+| 8 | 28 |
+| 32 | 29 |
+| 8, with fsync disabled | 1,200 |
+
+Throughput hardly moves from one client to thirty-two, which is what a cost paid
+per proposal looks like.
+
+The number depends on the disk, not only the design. The
+[recorded rollouts](../rollout/) sustained 440 to 575 writes per second in Linux
+containers. The likely reason is that fsync is far cheaper there — on macOS, Go
+asks the drive itself to flush, which is much slower than what Linux does by
+default — but fsync has not been benchmarked in those containers, so that is an
+explanation and not a measurement.
+
+Either figure is fine for configuration data, cluster metadata, service
+discovery, leader election — the workloads Raft is usually deployed for. Neither
+is fine for a high-throughput store, and it would be dishonest to present it as
 such.
 
 ## Alternatives considered

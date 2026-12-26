@@ -32,9 +32,9 @@ side, nodes 3, 4 and 5 on the other.
 
 Node 1 still believes it is the leader, and *nothing tells it otherwise*. From
 the inside, a partition is indistinguishable from an idle cluster: in both cases
-no messages arrive. Its election timeout will eventually fire, but until then —
-hundreds of milliseconds, and longer if its own heartbeats are still succeeding
-against node 2 — it is a leader by its own reckoning.
+no messages arrive. A leader has no election timeout of its own, so nothing ends
+this from the inside: until the partition heals and a higher term reaches it, it
+is a leader by its own reckoning.
 
 Meanwhile node 4 has been elected and has committed three writes. A client
 reading from node 1 gets `x=1`, the value from before the partition. Not an
