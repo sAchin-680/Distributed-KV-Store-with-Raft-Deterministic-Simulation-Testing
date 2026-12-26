@@ -109,10 +109,10 @@ func (s *Store) Apply(entry raft.LogEntry) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// A retry of something already applied replays its answer. The applied
-	// index still advances — the entry is in the log either way — but the map
-	// is left alone.
-	if result, duplicate := s.checkSession(cmd.ClientID, cmd.Sequence); duplicate {
+	// A retry of something already applied replays its answer, and a command
+	// older than that is refused. The applied index still advances — the entry
+	// is in the log either way — but the map is left alone.
+	if result, seen := s.checkSession(cmd.ClientID, cmd.Sequence); seen {
 		s.applied = entry.Index
 		return result, nil
 	}

@@ -87,6 +87,11 @@ func (ReadConsistency) EnumDescriptor() ([]byte, []int) {
 // instead of re-applying a duplicate. Without this, a retried write is invisible
 // to the KV map (Set is idempotent) but still corrupts the *history* a
 // linearizability checker sees — which is exactly what the chaos runs look for.
+//
+// A session allows one outstanding write at a time: only the last sequence number
+// is remembered, so a write that arrives after a later one from the same client
+// is refused with ABORTED. Clients that want writes in parallel need a session
+// each.
 type Session struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ClientId      uint64                 `protobuf:"varint,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`

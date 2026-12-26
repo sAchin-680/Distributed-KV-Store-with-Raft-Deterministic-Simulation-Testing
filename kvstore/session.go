@@ -23,6 +23,13 @@ import (
 // So every write carries a client id and a sequence number, and the state
 // machine remembers the last sequence it saw from each client along with the
 // answer it gave. A repeat replays the stored answer instead of applying again.
+//
+// One answer per client is only enough if a client has one write outstanding at
+// a time. A sequence number *below* the last one applied is therefore not a
+// repeat this table can vouch for: it may be a late copy of a write already
+// applied, or a write that was overtaken and never applied at all, and the
+// answer to tell them apart is gone. It is not applied, and it is reported as
+// stale rather than as a success.
 
 // DefaultMaxSessions bounds how many clients are remembered.
 //
@@ -54,10 +61,16 @@ type Result struct {
 	// stored answer was replayed. Surfaced so a client can tell the difference,
 	// and so tests can assert deduplication actually happened.
 	Duplicate bool
+
+	// Stale reports that the command was older than the last one applied for
+	// its client. It was not applied now, and whether it was applied earlier is
+	// unknown. This must reach the caller as an error: answering it like a
+	// duplicate acknowledges a write that may never have happened.
+	Stale bool
 }
 
-// checkSession decides whether a command is new, and returns the stored answer
-// if it is not.
+// checkSession decides whether a command is new, and returns the answer to give
+// instead of applying it if it is not.
 //
 // A zero client id means no session, which is used for internal writes and for
 // clients that have opted out of deduplication. Those are never deduplicated.
@@ -70,13 +83,14 @@ func (s *Store) checkSession(clientID, seq uint64) (Result, bool) {
 		return Result{}, false
 	}
 
-	// A sequence number at or below the last one we applied. Replay the answer
-	// rather than applying the command again.
-	//
-	// Strictly below, rather than only equal, because a client that retried an
-	// older request out of order deserves the same treatment — and because
-	// treating it as new would apply a command the client already considers
-	// finished.
+	// Older than the last one applied. Applying it could overwrite newer data
+	// with a late duplicate, so it is refused — and the stored answer belongs to
+	// a different command, so it is not replayed either.
+	if seq < prev.lastSeq {
+		return Result{Stale: true}, true
+	}
+
+	// The same command again. Replay its answer rather than applying it twice.
 	result := prev.result
 	result.Duplicate = true
 	return result, true
