@@ -94,6 +94,11 @@ func (r *RawNode) sendAppendWithRead(to NodeID, readID uint64) {
 	// A snapshot already on its way. Sending entries now would be pointless —
 	// the follower cannot check them against a log it is about to replace.
 	if pr.PendingSnapshot != 0 {
+		// A read barrier asks only whether this peer still accepts us as leader,
+		// and that it can answer without any entries.
+		if readID != 0 {
+			r.sendHeartbeat(to, readID)
+		}
 		return
 	}
 
@@ -133,6 +138,15 @@ func (r *RawNode) sendAppendWithRead(to NodeID, readID uint64) {
 		LeaderCommit: r.log.committed,
 		ReadID:       readID,
 	})
+}
+
+// sendHeartbeat asserts leadership and nothing else.
+//
+// It claims agreement only at index zero, where every log agrees, so a follower
+// can answer it whatever state its log is in — including one so far behind that
+// the leader has no entry left to check it against.
+func (r *RawNode) sendHeartbeat(to NodeID, readID uint64) {
+	r.send(Message{Type: MsgAppendReq, To: to, ReadID: readID})
 }
 
 func (r *RawNode) maxEntriesPerMessage() int {
@@ -248,6 +262,8 @@ func (r *RawNode) handleAppendResponse(m Message) error {
 	if !ok {
 		return fmt.Errorf("raft: append response from untracked peer %d: %w", m.From, ErrIgnoredMessage)
 	}
+
+	pr.Active = true
 
 	// A response carrying our own term confirms this peer still accepts us as
 	// leader, which is all a read barrier is asking. Checked before the

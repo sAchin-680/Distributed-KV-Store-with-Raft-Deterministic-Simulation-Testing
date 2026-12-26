@@ -160,6 +160,11 @@ func (n *network) isolate(ids ...NodeID) {
 	}
 }
 
+// followers returns every node but the given one, in ID order.
+func (n *network) followers(leader NodeID) []NodeID {
+	return slices.DeleteFunc(slices.Clone(n.ids), func(id NodeID) bool { return id == leader })
+}
+
 // heal removes the partition.
 func (n *network) heal() { n.partitioned = map[NodeID]bool{} }
 

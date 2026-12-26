@@ -186,6 +186,22 @@ func (r *RawNode) expirePendingSnapshots() {
 	}
 }
 
+// heartbeatPendingSnapshots keeps in touch with peers that a snapshot is on its
+// way to.
+//
+// Entries are held back from them, and heartbeats used to be too. A transfer
+// slower than an election timeout then looked like silence from both ends: the
+// follower campaigned, and a leader that needed that follower for its quorum
+// would stand down, be elected again, and start the same transfer from the
+// beginning — for ever.
+func (r *RawNode) heartbeatPendingSnapshots() {
+	for _, id := range r.conf.Peers(r.id) {
+		if pr, ok := r.progress[id]; ok && pr.PendingSnapshot != 0 {
+			r.sendHeartbeat(id, 0)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Receiving
 // ---------------------------------------------------------------------------
@@ -255,6 +271,7 @@ func (r *RawNode) handleSnapshotResponse(m Message) error {
 			m.From, ErrIgnoredMessage)
 	}
 
+	pr.Active = true
 	pr.PendingSnapshot = 0
 	pr.SnapshotTicks = 0
 

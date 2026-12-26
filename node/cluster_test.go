@@ -2,6 +2,7 @@ package node_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -673,6 +674,36 @@ func TestPartitionedLeaderRefusesReads(t *testing.T) {
 	// serve clients from.
 	if _, ok := c.kv[leader].Get([]byte("k")); !ok {
 		t.Error("setup: the key should still be in the local state machine")
+	}
+}
+
+// A write waiting on a leader that has lost its quorum has to fail while the
+// client still has time to try elsewhere, not hang until its own deadline.
+func TestLeaderWithoutAQuorumReleasesItsClients(t *testing.T) {
+	c := newCluster(t, 3)
+	leader, _ := c.awaitLeader(15 * time.Second)
+	for _, id := range c.ids {
+		if id != leader {
+			c.shutdown(id)
+		}
+	}
+
+	cmd, err := kvstore.SetCommand([]byte("k"), []byte("v"))
+	if err != nil {
+		t.Fatalf("encoding command: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err = c.nodes[leader].Propose(ctx, cmd)
+	// Either answer sends a client elsewhere; which one depends on whether the
+	// node had already stood down when the write arrived.
+	if !errors.Is(err, node.ErrProposalDropped) && !errors.Is(err, node.ErrNotLeader) {
+		t.Fatalf("write on a leader with no quorum returned %v", err)
+	}
+
+	// With no leader to name, the node also stops reporting itself ready.
+	if s := c.status(leader); s.IsLeader() || s.Lead != raft.None {
+		t.Errorf("node %d is %s and names %d as leader, want no leader known", leader, s.State, s.Lead)
 	}
 }
 

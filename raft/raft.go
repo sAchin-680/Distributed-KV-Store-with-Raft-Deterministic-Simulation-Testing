@@ -127,6 +127,10 @@ type Progress struct {
 	// SnapshotTicks counts heartbeats since that snapshot was sent, so a lost
 	// reply eventually lets it be retried instead of stranding the follower.
 	SnapshotTicks int
+
+	// Active reports that this peer has answered since the leader last checked
+	// that it still has a quorum. See checkQuorum.
+	Active bool
 }
 
 func (p Progress) String() string {
@@ -476,11 +480,20 @@ func (r *RawNode) tickHeartbeat() error {
 	r.heartbeatElapsed++
 	r.electionElapsed++
 
+	if r.electionElapsed >= r.cfg.ElectionTick {
+		r.electionElapsed = 0
+		if !r.checkQuorum() {
+			r.becomeFollower(r.term, None)
+			return nil
+		}
+	}
+
 	if r.heartbeatElapsed < r.cfg.HeartbeatTick {
 		return nil
 	}
 	r.heartbeatElapsed = 0
 	r.expirePendingSnapshots()
+	r.heartbeatPendingSnapshots()
 	r.broadcastAppend()
 
 	// Re-ask for confirmation of any read still waiting.
@@ -499,6 +512,38 @@ func (r *RawNode) tickHeartbeat() error {
 		}
 	}
 	return nil
+}
+
+// checkQuorum reports whether a quorum has answered this leader since the last
+// check, and starts the next interval.
+//
+// A partitioned leader is told nothing: no message arrives to say it has been
+// replaced. Without this it stays leader for as long as the partition lasts,
+// accepting writes it can never commit and telling clients it is the one to talk
+// to. A leader that has not heard from a majority for a whole election timeout
+// could not have committed anything in that time, so standing down costs nothing
+// and sends its clients to look for a leader that can.
+//
+// The term does not change: this node has learned of no later one, and moving to
+// one would disrupt the cluster it is trying to rejoin.
+//
+// Resetting the election timer on each check matters beyond pacing. canVote
+// refuses a pre-vote while the timer is short, and a leader whose timer only
+// grew would grant one, and help depose itself.
+func (r *RawNode) checkQuorum() bool {
+	ok := r.conf.HasQuorum(func(id NodeID) bool {
+		if id == r.id {
+			return true
+		}
+		pr, tracked := r.progress[id]
+		return tracked && pr.Active
+	})
+	for _, id := range r.conf.Members() {
+		if pr, tracked := r.progress[id]; tracked {
+			pr.Active = false
+		}
+	}
+	return ok
 }
 
 // ---------------------------------------------------------------------------

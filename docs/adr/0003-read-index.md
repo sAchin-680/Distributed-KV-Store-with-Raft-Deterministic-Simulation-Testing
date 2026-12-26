@@ -4,6 +4,9 @@
 
 Accepted.
 
+Corrected 2026-12-27: a partitioned leader was said to time out by itself. It did
+not, until [check-quorum](0006-check-quorum.md) made it.
+
 ## Context
 
 A client wants to read a key. The obvious implementation is one line:
@@ -32,9 +35,9 @@ side, nodes 3, 4 and 5 on the other.
 
 Node 1 still believes it is the leader, and *nothing tells it otherwise*. From
 the inside, a partition is indistinguishable from an idle cluster: in both cases
-no messages arrive. A leader has no election timeout of its own, so nothing ends
-this from the inside: until the partition heals and a higher term reaches it, it
-is a leader by its own reckoning.
+no messages arrive. [Check-quorum](0006-check-quorum.md) makes it stand down once
+it has gone an election timeout without hearing from a majority, but until then
+it is a leader by its own reckoning.
 
 Meanwhile node 4 has been elected and has committed three writes. A client
 reading from node 1 gets `x=1`, the value from before the partition. Not an

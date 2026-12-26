@@ -136,6 +136,25 @@ MUTATIONS: list[Mutation] = [
         "causes exactly the disruption it exists to prevent. This was a real bug.",
     ),
     Mutation(
+        name="election/leader-ignores-a-lost-quorum",
+        file="raft/raft.go",
+        old="""		if !r.checkQuorum() {""",
+        new="""		if !r.checkQuorum() && false {""",
+        expect="TestLeaderWithoutAQuorumStepsDown",
+        why="A partitioned leader leads for as long as the partition lasts, taking "
+        "writes it can never commit and reporting itself ready to serve.",
+    ),
+    Mutation(
+        name="election/leader-grants-a-pre-vote-against-itself",
+        file="raft/raft.go",
+        old="""		r.electionElapsed = 0
+		if !r.checkQuorum() {""",
+        new="""		if !r.checkQuorum() {""",
+        expect="TestLongLivedLeaderRefusesAPreVote",
+        why="Once a leader has been up longer than an election timeout it stops "
+        "refusing pre-votes, so one follower with a bad link can depose it.",
+    ),
+    Mutation(
         name="election/timeout-not-randomized",
         file="raft/raft.go",
         old="""	r.randomizedElectionTimeout = r.cfg.ElectionTick + r.cfg.Rand.Intn(r.cfg.ElectionTick)""",
@@ -316,6 +335,28 @@ MUTATIONS: list[Mutation] = [
         why="A snapshot taken while a membership change is appended but not "
         "committed makes that change permanent: once the entry is truncated and "
         "the log compacted, the snapshot names a configuration nobody agreed to.",
+    ),
+    Mutation(
+        name="snapshot/no-heartbeats-during-a-transfer",
+        file="raft/raft.go",
+        old="""	r.heartbeatPendingSnapshots()
+""",
+        new="",
+        expect="TestSlowSnapshotDoesNotCostTheLeaderItsQuorum",
+        why="A transfer slower than an election timeout costs the leader its quorum. "
+        "The next leader starts the same transfer again, and it never finishes.",
+    ),
+    Mutation(
+        name="snapshot/heartbeats-queue-behind-every-chunk",
+        file="transport/grpc.go",
+        pkg="./transport/",
+        old="""				if i > 0 {
+					if err""",
+        new="""				if i < 0 {
+					if err""",
+        expect="TestHeartbeatsTravelBetweenSnapshotChunks",
+        why="The core sends heartbeats during a transfer and the transport holds "
+        "them until it ends, which is the same silence.",
     ),
     Mutation(
         name="snapshot/sessions-not-captured",
