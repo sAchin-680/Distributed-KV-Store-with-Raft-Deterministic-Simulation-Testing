@@ -172,6 +172,8 @@ acknowledged.
 
 That gap is covered separately, by running a real cluster in containers under `tc`/`netem` packet loss and `iptables` partitions, recording every client operation, and checking the resulting history is linearizable with Porcupine. Those runs cannot be replayed — the faults are real and the scheduling is the kernel's — but they see everything the simulator's stand-ins hide.
 
+Repeating the rolling upgrades in December 2026 showed why both are worth running again after a change. The cluster replaced its leader in just over a second, and its clients did not notice for another 45: they were waiting on the old pod's address, which answers nothing. No simulated run could have shown that, because the simulator has no client and no addresses. The [rollout report](rollout/) has the details, including a bug in the linearizability checker that made the same run look like a consistency violation.
+
 Neither replaces the other:
 
 | | simulator | chaos and linearizability |

@@ -193,11 +193,11 @@ Eleven seeds reporting state machine divergence turned out to be the simulator's
 | A snapshot recorded the configuration in force, not the one at its boundary | In reach, but 10,000 seeds never produced an uncommitted change, a snapshot under it, a truncation, and nothing later to supersede it | An uncommitted membership becomes permanent once the log behind it is compacted |
 | Goroutines sharing one client lost writes that had been acknowledged | The simulator never runs the client, and every chaos worker had a client of its own | A write overtaken by a later one was dropped as a duplicate and answered OK — 144 to 183 of 400 writes, across three runs of the reproduction |
 
+The first and third are the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
+
 **A rolling upgrade found one**, when the upgrades were repeated in December 2026: a client kept spending its whole deadline connecting to a replaced pod's old address, which answers nothing. The cluster had a new leader in just over a second, and its clients were stuck for the remaining 45. The earlier rollouts had passed with the same code; it depends on which pod leads as the last ones are replaced.
 
 All eight are fixed, regression-tested and seeded into the mutation suite.
-
-The first and third are the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
 
 ### The checker is validated against a real violation
 
@@ -225,7 +225,7 @@ Five containers, `tc`/`netem` applying 60ms ±40ms delay, 3% loss and 5% reorder
 | 10 | 10 | 3,831 | 315 (8.2%) | linearizable |
 | 11 | 10 | 3,900 | 275 (7.1%) | linearizable |
 
-Runs 6 to 11 were recorded on 27 December 2026, with check-quorum and the client session fix in place.
+Runs 6 to 11 were recorded on 27 December 2026, with check-quorum and the client session fix in place; run 11 also has the client's connection timeout.
 
 **Operations whose outcome the client never learned are kept**, not discarded. A write that timed out may have committed anyway — the *answer* was lost, not necessarily the command — so it is recorded as invoked-and-never-returned and the checker is free to place it either way. Dropping them would remove exactly the operations most likely to be involved in a violation.
 
@@ -353,7 +353,7 @@ Every node in a five-node cluster replaced, one at a time, while eight clients d
 | 2 | 174,996 in 2m30s (~1,170/sec) | **24 — 0.0137%** | 5 of 5, in 163s | yes, checked in 370ms |
 | 3 | 175,588 in 2m30s (~1,170/sec) | **48 — 0.0273%** | 5 of 5, in 160s | yes, checked in 344ms |
 
-The three recorded in September 2026 fell in the same range, 0.011–0.030%. Two of the first three in December did not: their clients stalled for the last 45 seconds, on [a client bug](#what-found-each-bug) those runs exposed. The reports are kept in [docs/rollout](docs/rollout/).
+The three recorded in September 2026 fell in the same range, 0.011–0.030%. Two of the first three in December did not: their clients stalled for the last 43 seconds, on [a client bug](#what-found-each-bug) those runs exposed. The reports are kept in [docs/rollout](docs/rollout/).
 
 Sixteen to forty-eight, not zero, and the difference is worth being exact about. Those are the operations already in flight on the leader when its pod was terminated — the client sent them and no answer is coming. Everything else retried against the next endpoint and succeeded. The window is bounded by one election, 1–2s by construction; at these rates a cluster that genuinely stopped serving would have lost thousands, because four of five nodes hold a majority throughout.
 

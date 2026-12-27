@@ -82,7 +82,7 @@ Throughput hardly moves from one client to thirty-two, which is what a cost paid
 per proposal looks like.
 
 The number depends on the disk, not only the design. The
-[recorded rollouts](../rollout/) sustained 440 to 585 writes per second in Linux
+[recorded rollouts](../rollout/) sustained 440 to 600 writes per second in Linux
 containers on the same Mac, and a five-node cluster there with writes only and no
 faults did 520 with 1 client, 480 with 8 and 557 with 32. The difference is the
 fsync. Writing 4 KiB and syncing it, median of 400, three runs each:
