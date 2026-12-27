@@ -558,6 +558,7 @@ metrics/         Prometheus collector and the health endpoints
 codec/           conversion between core types and protobuf
 proto/           protobuf definitions and generated code
 cmd/             raftd, kvctl, simctl, chaosctl
+internal/        version stamping, and loopback ports for the tests
 
 deploy/
   helm/          the chart, with per-environment values

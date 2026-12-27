@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/sAchin-680/raftkv/internal/testport"
 	"github.com/sAchin-680/raftkv/kvstore"
 	"github.com/sAchin-680/raftkv/node"
 	"github.com/sAchin-680/raftkv/raft"
@@ -53,22 +53,6 @@ type cluster struct {
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// reservePorts hands back addresses nothing is listening on. Every node needs
-// every other node's address before any of them start.
-func reservePorts(t *testing.T, n int) []string {
-	t.Helper()
-	addrs := make([]string, n)
-	for i := range addrs {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("reserving port: %v", err)
-		}
-		addrs[i] = l.Addr().String()
-		_ = l.Close()
-	}
-	return addrs
-}
-
 func newCluster(t *testing.T, size int) *cluster {
 	t.Helper()
 	return newClusterWithSnapshots(t, size, 0, 0)
@@ -96,7 +80,7 @@ func newClusterOfSize(t *testing.T, size, voters int) *cluster {
 func newClusterFull(t *testing.T, size, voters int, threshold, catchUp uint64) *cluster {
 	t.Helper()
 
-	addrs := reservePorts(t, size)
+	addrs := testport.Reserve(t, size)
 	peers := make([]transport.Peer, size)
 	for i := range peers {
 		peers[i] = transport.Peer{ID: raft.NodeID(i + 1), Address: addrs[i]}

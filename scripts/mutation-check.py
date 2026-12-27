@@ -455,8 +455,21 @@ def did_not_build(output: str) -> bool:
 
 
 def failing_packages(output: str) -> list[str]:
-    """Pull just the failures out of a `go test ./...` run."""
-    return [line for line in output.splitlines() if line.startswith(("FAIL", "---", "panic:"))]
+    """Pull just the failures out of a `go test ./...` run, with their reasons.
+
+    What a test reported is indented beneath its "--- FAIL" line. Without it, a
+    failure in CI names a test and says nothing about what went wrong.
+    """
+    kept, in_failure = [], False
+    for line in output.splitlines():
+        if line.startswith(("FAIL", "---", "panic:")):
+            in_failure = line.startswith("--- FAIL")
+            kept.append(line)
+        elif in_failure and line.startswith((" ", "\t")):
+            kept.append(line)
+        else:
+            in_failure = False
+    return kept
 
 
 def main() -> int:

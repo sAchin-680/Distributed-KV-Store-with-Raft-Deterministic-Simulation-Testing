@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sAchin-680/raftkv/internal/testport"
 	"github.com/sAchin-680/raftkv/raft"
 )
 
@@ -142,18 +143,8 @@ func quietLogger() *slog.Logger {
 func newPair(t *testing.T) (*GRPC, *GRPC) {
 	t.Helper()
 
-	// Bind to port 0 first to learn the addresses, then restart with peers
-	// configured — the two nodes need each other's addresses up front.
-	addrs := make([]string, 2)
-	for i := range addrs {
-		l, err := listenLoopback()
-		if err != nil {
-			t.Fatalf("reserving port: %v", err)
-		}
-		addrs[i] = l.Addr().String()
-		_ = l.Close()
-	}
-
+	// The two nodes need each other's addresses up front.
+	addrs := testport.Reserve(t, 2)
 	peers := []Peer{{ID: 1, Address: addrs[0]}, {ID: 2, Address: addrs[1]}}
 
 	a, err := NewGRPC(GRPCConfig{ID: 1, Listen: addrs[0], Peers: peers, Logger: quietLogger()})
@@ -266,15 +257,8 @@ func TestSendToUnknownPeerIsDropped(t *testing.T) {
 // normal state during a rolling restart, and a transport that blocked would stop
 // the node driver's single goroutine — and with it the whole node.
 func TestSendToDownPeerDoesNotBlock(t *testing.T) {
-	addr, err := listenLoopback()
-	if err != nil {
-		t.Fatalf("reserving port: %v", err)
-	}
-	local := addr.Addr().String()
-	_ = addr.Close()
-
 	tr, err := NewGRPC(GRPCConfig{
-		ID: 1, Listen: local, Logger: quietLogger(),
+		ID: 1, Listen: "127.0.0.1:0", Logger: quietLogger(),
 		// A peer at an address nothing is listening on.
 		Peers:      []Peer{{ID: 2, Address: "127.0.0.1:1"}},
 		OutboxSize: 8,
