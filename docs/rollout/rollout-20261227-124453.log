@@ -1,0 +1,23 @@
+rolling upgrade, 20261227-124453
+
+rollout took: 145s
+
+before (names are stable; the UID is what changes):
+kv-raftkv-0   add865aa-7046-4dcc-801e-9e53165901c6   2026-12-27T12:42:05Z
+kv-raftkv-1   9f43fbf4-9f15-4b39-9058-649684c298bd   2026-12-27T12:42:09Z
+kv-raftkv-2   cd7ce08e-c87d-4c73-b6c2-427b8c08f485   2026-12-27T12:42:08Z
+kv-raftkv-3   9db40e0f-a62d-4605-bad5-91bcb69f37b4   2026-12-27T12:42:10Z
+kv-raftkv-4   20ae1e8c-5e51-4500-a452-aa4b68560fcf   2026-12-27T12:42:09Z
+
+after:
+kv-raftkv-0   285186fd-119a-48a2-93fa-ac6cf46dbe6e   2026-12-27T12:44:22Z
+kv-raftkv-1   f4a2404a-23ce-4843-8e14-586693536794   2026-12-27T12:43:50Z
+kv-raftkv-2   858c68b6-9d58-4843-9e23-098072b519ca   2026-12-27T12:43:18Z
+kv-raftkv-3   8895f8d5-c945-442b-a5e4-a9dfe48426f4   2026-12-27T12:42:46Z
+kv-raftkv-4   eadd5052-274a-481a-89b0-3238cc258816   2026-12-27T12:42:29Z
+
+--- workload ---
+driving 8 clients over 5 keys for 2m30s against [kv-raftkv-0.kv-raftkv-headless:8001 kv-raftkv-1.kv-raftkv-headless:8001 kv-raftkv-2.kv-raftkv-headless:8001 kv-raftkv-3.kv-raftkv-headless:8001 kv-raftkv-4.kv-raftkv-headless:8001]
+178050 operations over 2m30.005s (89147 get, 75434 put, 13469 delete) across 5 keys; 178034 completed, 16 outcome unknown
+checking linearizability (giving up after 2m0s)...
+linearizable — 178050 operations over 2m30.005s (89147 get, 75434 put, 13469 delete) across 5 keys; 178034 completed, 16 outcome unknown, checked in 362ms

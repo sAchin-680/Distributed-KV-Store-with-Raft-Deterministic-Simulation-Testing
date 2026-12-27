@@ -29,9 +29,9 @@ Everything below was measured, not estimated.
 | --- | --- |
 | Simulation campaign | **10,000 seeds**, 1.6 billion events, 83 simulated hours in under 4 minutes, **0 safety violations** |
 | Found by the simulator | a log-compaction bug at **seed 188**, reproduced exactly from that integer |
-| Found by tests and review | **6** more bugs, plus 2 size limits that stranded followers — [which layer found what](#what-found-each-bug) |
-| Seeded-bug detection | **31 / 31** — the mutation gate that found 4 decorative tests |
-| Rolling upgrade under load | 3 rollouts, **0.011–0.030% of operations unknown**, every history linearizable |
+| Found by tests, review and rollouts | **7** more bugs, plus 2 size limits that stranded followers — [which layer found what](#what-found-each-bug) |
+| Seeded-bug detection | **33 / 33** — the mutation gate that found 4 decorative tests |
+| Rolling upgrade under load | **0.009–0.027% of operations unknown** in 3 rollouts, every history linearizable |
 | Quorum-loss alerting | fired in **30s**, cleared **14s** after healing, unattended |
 | GitOps drift correction | **2s**, verified by breaking a live cluster |
 | Commit throughput (core) | **610k/sec** on 3 nodes, 302k/sec on 5 |
@@ -193,7 +193,9 @@ Eleven seeds reporting state machine divergence turned out to be the simulator's
 | A snapshot recorded the configuration in force, not the one at its boundary | In reach, but 10,000 seeds never produced an uncommitted change, a snapshot under it, a truncation, and nothing later to supersede it | An uncommitted membership becomes permanent once the log behind it is compacted |
 | Goroutines sharing one client lost writes that had been acknowledged | The simulator never runs the client, and every chaos worker had a client of its own | A write overtaken by a later one was dropped as a duplicate and answered OK — 144 to 183 of 400 writes, across three runs of the reproduction |
 
-All seven are fixed, regression-tested and seeded into the mutation suite.
+**A rolling upgrade found one**, when the upgrades were repeated in December 2026: a client kept spending its whole deadline connecting to a replaced pod's old address, which answers nothing. The cluster had a new leader in just over a second, and its clients were stuck for the remaining 45. The earlier rollouts had passed with the same code; it depends on which pod leads as the last ones are replaced.
+
+All eight are fixed, regression-tested and seeded into the mutation suite.
 
 The first and third are the gap the chaos layer exists for, landing somewhere the chaos runs did not happen to look. The second is the limit of any randomized search: it finds what its fault distribution makes likely, not everything that is possible.
 
@@ -211,21 +213,31 @@ Five containers, `tc`/`netem` applying 60ms ±40ms delay, 3% loss and 5% reorder
 
 | Run | Clients | Operations | Unknown outcome | Result |
 | --- | --- | --- | --- | --- |
-| 1 | 10 | 3,835 | 326 (8.5%) | undecided |
+| 1 | 10 | 3,835 | 326 (8.5%) | linearizable |
 | 2 | 10 | 3,471 | 325 (9.4%) | linearizable |
 | 3 | 10 | 3,327 | 309 (9.3%) | linearizable |
 | 4 | 5 | 341 | 116 (34%) | linearizable |
 | 5 | 10 | 2,945 | 284 (9.6%) | linearizable |
+| 6 | 10 | 3,565 | 279 (7.8%) | linearizable |
+| 7 | 10 | 3,707 | 295 (8.0%) | linearizable |
+| 8 | 10 | 3,728 | 322 (8.6%) | linearizable |
+| 9 | 10 | 3,722 | 295 (7.9%) | linearizable |
+| 10 | 10 | 3,831 | 315 (8.2%) | linearizable |
+| 11 | 10 | 3,900 | 275 (7.1%) | linearizable |
+
+Runs 6 to 11 were recorded on 27 December 2026, with check-quorum and the client session fix in place.
 
 **Operations whose outcome the client never learned are kept**, not discarded. A write that timed out may have committed anyway — the *answer* was lost, not necessarily the command — so it is recorded as invoked-and-never-returned and the checker is free to place it either way. Dropping them would remove exactly the operations most likely to be involved in a violation.
 
-**An inconclusive search is not a pass.** Porcupine's search is exponential in concurrent operations; when it runs out of time the result is `UNKNOWN` and `chaosctl` exits non-zero. Run 1 above is recorded as undecided, not as a pass — and re-checking its saved history with a ten-minute search, against the one-minute default, still does not decide it. Every history was re-checked from disk for this table; the other four are linearizable.
+**An inconclusive search is not a pass.** Porcupine's search is exponential in concurrent operations; when it runs out of time the result is `UNKNOWN` and `chaosctl` exits non-zero. Run 1 stood as undecided for three months, because ten minutes of searching did not settle it.
+
+**The checker had a bug, and it erred towards failing.** A read whose answer was lost was checked as if it had answered "not found". That is what made run 1 undecidable, and in December it reported a correct rolling upgrade as NOT LINEARIZABLE. A lost read claims nothing, so it is now left out. Run 1 is decided in 33 ms, and every history in the table was re-checked from disk. [How it was found](docs/chaos-runs/).
 
 **The first runs failed, and the harness was at fault.** Reads returned values absent from that run's history — written by the *previous* run, because container volumes persist. The checker was right; the history was not self-contained. Fixed by namespacing each run's keys, and [written up in full](docs/chaos-runs/) rather than quietly corrected.
 
 ### Mutation testing
 
-`make mutation` seeds **31 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes about a minute, most of it the baseline run of the full suite it does first, and it gates CI.
+`make mutation` seeds **33 known bugs** — the classic Raft ones, including Figure 8 and index-first log comparison, and every real bug found here — and checks that the test named after each one actually fails. The whole gate takes about a minute, most of it the baseline run of the full suite it does first, and it gates CI.
 
 A passing test proves nothing until you have watched it fail. This caught **three decorative tests**: tests that passed even with the bug they were named after present. One example — the pre-vote lease test left `LastLogIndex` at zero, so the election restriction was doing the refusing and the lease check could have been deleted without the test noticing.
 
@@ -268,7 +280,7 @@ Three `raftd` processes on one Mac, sharing one SSD, driven with writes only by 
 | 32 clients | 29 |
 | 8 clients, fsync off (unsafe) | 1,200 |
 
-One run each, 20 seconds (10 with fsync off). More clients barely help, because every proposal is its own append and its own fsync. The rolling upgrades below ran at 440–575 writes/sec in Linux containers; the likely reason is a much cheaper fsync there, but that has not been measured. [ADR-0002](docs/adr/0002-synchronous-persistence.md) has the reasoning and what to do about it.
+One run each, 20 seconds (10 with fsync off). More clients barely help, because every proposal is its own append and its own fsync. In Linux containers on the same Mac a five-node cluster does 480–560, because an fsync there takes 0.064 ms against 4.0 ms for macOS itself. Docker's virtual disk answers sooner than the drive does, so treat the Mac figures as the durable ones. [ADR-0002](docs/adr/0002-synchronous-persistence.md) has the reasoning and what to do about it.
 
 ### What a snapshot costs
 
@@ -331,17 +343,19 @@ Node identity comes from the pod ordinal, so `kv-raftkv-3` is always node 4, alw
 
 Two settings are **required rather than preferred**, and both break the same bootstrap cycle — a pod is not Ready until there is a leader, a leader needs a majority, and a majority needs pods. `podManagementPolicy: Parallel` stops the default ordered startup deadlocking at pod 0, and `publishNotReadyAddresses: true` lets peers resolve each other before any of them is Ready.
 
-### A rolling upgrade costs 0.01–0.03% of operations
+### A rolling upgrade costs at most 0.03% of operations
 
-Every node in a five-node cluster replaced, one at a time, while eight clients drove reads, writes and deletes without pausing. Three rollouts were recorded:
+Every node in a five-node cluster replaced, one at a time, while eight clients drove reads, writes and deletes without pausing. Three rollouts of the current code:
 
 | Run | Operations | Outcome unknown | Pods replaced | Linearizable |
 | --- | --- | --- | --- | --- |
-| 1 | 138,129 in 2m00s (~1,150/sec) | **16 — 0.0116%** | 5 of 5, in 161s | yes, checked in 156ms |
-| 2 | 140,071 in 2m30s (~930/sec) | **16 — 0.0114%** | 5 of 5, in 160s | yes, checked in 342ms |
-| 3 | 132,409 in 2m30s (~880/sec) | **40 — 0.0302%** | 5 of 5, in 134s | yes, checked in 405ms |
+| 1 | 171,062 in 2m30s (~1,140/sec) | **16 — 0.0094%** | 5 of 5, in 148s | yes, checked in 455ms |
+| 2 | 174,996 in 2m30s (~1,170/sec) | **24 — 0.0137%** | 5 of 5, in 163s | yes, checked in 370ms |
+| 3 | 175,588 in 2m30s (~1,170/sec) | **48 — 0.0273%** | 5 of 5, in 160s | yes, checked in 344ms |
 
-Sixteen to forty, not zero, and the difference is worth being exact about. Those are the operations already in flight on the leader when its pod was terminated — the client sent them and no answer is coming. Everything else retried against the next endpoint and succeeded. The window is bounded by one election, 1–2s by construction; at these rates a cluster that genuinely stopped serving would have lost thousands, because four of five nodes hold a majority throughout.
+The three recorded in September 2026 fell in the same range, 0.011–0.030%. Two of the first three in December did not: their clients stalled for the last 45 seconds, on [a client bug](#what-found-each-bug) those runs exposed. The reports are kept in [docs/rollout](docs/rollout/).
+
+Sixteen to forty-eight, not zero, and the difference is worth being exact about. Those are the operations already in flight on the leader when its pod was terminated — the client sent them and no answer is coming. Everything else retried against the next endpoint and succeeded. The window is bounded by one election, 1–2s by construction; at these rates a cluster that genuinely stopped serving would have lost thousands, because four of five nodes hold a majority throughout.
 
 The workload runs *inside* the cluster. A port-forward dies with its target pod, and the resulting errors would be the harness failing rather than the store. [Full account](docs/rollout/).
 
@@ -591,8 +605,8 @@ scripts/         determinism guards and the mutation suite
 | [ADR-0004](docs/adr/0004-statefulset-not-deployment.md) | what a Deployment breaks, and the two settings that are required rather than preferred |
 | [ADR-0005](docs/adr/0005-snapshot-size.md) | snapshots of any size: chunked transfer, and the measured stall of taking one |
 | [ADR-0006](docs/adr/0006-check-quorum.md) | why a leader that loses its quorum has to stand down, and what that costs |
-| [Chaos runs](docs/chaos-runs/) | histories recorded under real network faults, including the run that stayed undecided |
-| [Rolling upgrade](docs/rollout/) | replacing every node under load, and the sixteen operations it cost |
+| [Chaos runs](docs/chaos-runs/) | histories recorded under real network faults, including one that stayed undecided until the checker was fixed |
+| [Rolling upgrade](docs/rollout/) | replacing every node under load, what it cost, and the client bug it exposed |
 | [Monitoring](deploy/monitoring/) | what to alert on in a consensus cluster, and why pod health is the wrong signal |
 | [GitOps](deploy/argocd/) | drift broken on purpose, and why no alert firing was the correct outcome |
 | [Infrastructure](terraform/) | four layers, remote state with a demonstrated lock, and why bootstrap is different |

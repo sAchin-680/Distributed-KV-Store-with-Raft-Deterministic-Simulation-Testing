@@ -1,0 +1,14 @@
+18:49:40  chaos run starting
+18:49:40  adding 60ms ±40ms delay and 3% loss to every node
+18:49:45  partitioning [raftkv-node1 raftkv-node2] from [raftkv-node3 raftkv-node4 raftkv-node5] for 12s
+18:49:58  healing the partition
+18:50:03  killing raftkv-node3 for 10s
+18:50:13  restarting raftkv-node3
+18:50:19  partitioning [raftkv-node5] from [raftkv-node1 raftkv-node2 raftkv-node3 raftkv-node4] for 12s
+18:50:31  healing the partition
+18:50:36  killing raftkv-node4 for 10s
+18:50:36  partitioning [raftkv-node1 raftkv-node2] from [raftkv-node3 raftkv-node4 raftkv-node5] for 12s
+18:50:46  restarting raftkv-node4
+18:50:49  healing the partition
+18:50:54  removing every fault
+18:50:55  chaos run finished

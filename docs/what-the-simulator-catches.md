@@ -185,7 +185,7 @@ Neither replaces the other:
 
 ## How the test suite is checked
 
-A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 31 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
+A test that cannot fail is indistinguishable from one that passes, so the suite is checked against 33 seeded mutations — plausible mistakes, each paired with the test that must catch it. If a mutation survives, that test is decorative.
 
 This found three. A conflict-hint test that measured nothing at all, and two pre-vote tests that were over-determined — they passed whether or not the bug they were named after was present.
 
@@ -200,7 +200,7 @@ Reproduce any of this:
 ```bash
 make fuzz FUZZ_SEEDS=10000       # the campaign
 make replay SEED=2               # one execution, exactly
-make mutation                    # 31/31, and what each models
+make mutation                    # 33/33, and what each models
 bin/simctl fuzz --count=1000 --disk-loss=0.5 --max-failures=0   # the negative control: 710/1000 fail
 ```
 

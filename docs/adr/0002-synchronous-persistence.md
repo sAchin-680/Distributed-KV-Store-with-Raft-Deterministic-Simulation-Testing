@@ -5,7 +5,8 @@
 Accepted, with a measured cost and a planned revisit.
 
 Corrected 2026-12-27: 125 writes per second was called a hard ceiling for the
-system. It is one append on one disk; end-to-end measurements were added.
+system. It is one append on one disk; end-to-end measurements were added, and
+fsync was then measured in containers too.
 
 ## Context
 
@@ -81,11 +82,19 @@ Throughput hardly moves from one client to thirty-two, which is what a cost paid
 per proposal looks like.
 
 The number depends on the disk, not only the design. The
-[recorded rollouts](../rollout/) sustained 440 to 575 writes per second in Linux
-containers. The likely reason is that fsync is far cheaper there — on macOS, Go
-asks the drive itself to flush, which is much slower than what Linux does by
-default — but fsync has not been benchmarked in those containers, so that is an
-explanation and not a measurement.
+[recorded rollouts](../rollout/) sustained 440 to 585 writes per second in Linux
+containers on the same Mac, and a five-node cluster there with writes only and no
+faults did 520 with 1 client, 480 with 8 and 557 with 32. The difference is the
+fsync. Writing 4 KiB and syncing it, median of 400, three runs each:
+
+| | fsync |
+| --- | --- |
+| macOS, the drive itself | 4.0 ms |
+| Container, on its data volume | 0.064 ms |
+
+On macOS, Go asks the drive to flush. In the container the sync ends at Docker's
+virtual disk, which answers about sixty times sooner, so the container figures
+probably overstate what a server with the same durability would do.
 
 Either figure is fine for configuration data, cluster metadata, service
 discovery, leader election — the workloads Raft is usually deployed for. Neither
