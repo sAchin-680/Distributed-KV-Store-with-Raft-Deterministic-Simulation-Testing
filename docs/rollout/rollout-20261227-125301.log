@@ -1,0 +1,24 @@
+rolling upgrade, 20261227-125301
+
+rollout took: 160s
+
+before (names are stable; the UID is what changes):
+kv-raftkv-0   285186fd-119a-48a2-93fa-ac6cf46dbe6e   2026-12-27T12:44:22Z
+kv-raftkv-1   f4a2404a-23ce-4843-8e14-586693536794   2026-12-27T12:43:50Z
+kv-raftkv-2   858c68b6-9d58-4843-9e23-098072b519ca   2026-12-27T12:43:18Z
+kv-raftkv-3   8895f8d5-c945-442b-a5e4-a9dfe48426f4   2026-12-27T12:42:46Z
+kv-raftkv-4   eadd5052-274a-481a-89b0-3238cc258816   2026-12-27T12:42:29Z
+
+after:
+kv-raftkv-0   e47c01a2-4aca-4bf9-9289-671e881c64e1   2026-12-27T12:47:29Z
+kv-raftkv-1   973b51fd-da49-43a1-b05f-05275541f41b   2026-12-27T12:46:57Z
+kv-raftkv-2   4e4eca69-8297-4241-b4ba-c312d19a91f7   2026-12-27T12:46:25Z
+kv-raftkv-3   090e6625-982f-40e7-b5f8-72cbeee1f6f6   2026-12-27T12:45:53Z
+kv-raftkv-4   fad3f250-71c7-4a12-ab7d-ff54563fbe5e   2026-12-27T12:45:21Z
+
+--- workload ---
+driving 8 clients over 5 keys for 2m30s against [kv-raftkv-0.kv-raftkv-headless:8001 kv-raftkv-1.kv-raftkv-headless:8001 kv-raftkv-2.kv-raftkv-headless:8001 kv-raftkv-3.kv-raftkv-headless:8001 kv-raftkv-4.kv-raftkv-headless:8001]
+128721 operations over 1m47.104s (64362 get, 54697 put, 9662 delete) across 5 keys; 128633 completed, 88 outcome unknown
+checking linearizability (giving up after 2m0s)...
+NOT LINEARIZABLE — 128721 operations over 1m47.104s (64362 get, 54697 put, 9662 delete) across 5 keys; 128633 completed, 88 outcome unknown, found in 7.737s
+chaosctl: the cluster returned answers no single machine could have produced

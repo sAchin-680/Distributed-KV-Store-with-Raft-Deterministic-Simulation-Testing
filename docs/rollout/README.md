@@ -6,15 +6,43 @@ Reproduce with `make rollout` against a running cluster, or `./deploy/rollout.sh
 
 ## Result
 
-Three rollouts were recorded, each replacing all five pods — the pod UIDs before and after differ for every one. All three histories are linearizable.
+Seven of the nine rollouts recorded here passed. The other two exposed a bug in the client and one in the checker, both described below. In every one all five pods were replaced — the pod UIDs before and after differ.
+
+The current code, 27 December 2026:
 
 | Run | Workload | Operations | Outcome unknown | Pods replaced in | Linearizable |
 | --- | --- | --- | --- | --- | --- |
-| [`113934`](rollout-20260920-113934.log) | 2m00s | 138,129 | **16 (0.0116%)** | 161s | yes, checked in 156ms |
-| [`120332`](rollout-20260920-120332.log) | 2m30s | 140,071 | **16 (0.0114%)** | 160s | yes, checked in 342ms |
-| [`164438`](rollout-20260920-164438.log) | 2m30s | 132,409 | **40 (0.0302%)** | 134s | yes, checked in 405ms |
+| [`131247`](rollout-20261227-131247.log) | 2m30s | 171,062 | **16 (0.0094%)** | 148s | yes, checked in 455ms |
+| [`131552`](rollout-20261227-131552.log) | 2m30s | 174,996 | **24 (0.0137%)** | 163s | yes, checked in 370ms |
+| [`131854`](rollout-20261227-131854.log) | 2m30s | 175,588 | **48 (0.0273%)** | 160s | yes, checked in 344ms |
 
-Eight clients over five keys in every run. The first is the one quoted elsewhere; the third is the worst, and is the honest upper end of what a rollout has cost so far.
+Earlier the same day, before the two fixes:
+
+| Run | Successful operations until | Operations | Outcome unknown | Pods replaced in | Linearizable |
+| --- | --- | --- | --- | --- | --- |
+| [`124453`](rollout-20261227-124453.log) | 2m30s | 178,050 | 16 (0.0090%) | 145s | yes, checked in 362ms |
+| [`125301`](rollout-20261227-125301.log) | **1m47s** of 2m30s | 128,721 | 88 | 160s | **reported as not linearizable** |
+| [`130108`](rollout-20261227-130108.log) | **1m47s** of 2m30s | 127,223 | 88 | 161s | **no verdict**, the checker ran out of memory |
+
+20 September 2026:
+
+| Run | Workload | Operations | Outcome unknown | Pods replaced in | Linearizable |
+| --- | --- | --- | --- | --- | --- |
+| [`113934`](rollout-20260920-113934.log) | 2m00s | 138,129 | 16 (0.0116%) | 161s | yes, checked in 156ms |
+| [`120332`](rollout-20260920-120332.log) | 2m30s | 140,071 | 16 (0.0114%) | 160s | yes, checked in 342ms |
+| [`164438`](rollout-20260920-164438.log) | 2m30s | 132,409 | 40 (0.0302%) | 134s | yes, checked in 405ms |
+
+Eight clients over five keys in every run.
+
+## The two that failed
+
+Neither run kept its history, so the rollout was repeated with the history and every pod's log saved. It failed the same way, and showed two separate faults.
+
+**The client stalled.** The last leader change came as the fourth pod was replaced. The cluster had a new leader 1.2 seconds later, but every operation from all eight clients timed out from then until the run ended, 45 seconds on. A replaced pod's old address answers nothing at all, so a connection to it neither succeeds nor fails, and gRPC allows 20 seconds before giving up. An operation is allowed five. Each one spent all of it on the dead address, and the next began in the same place. The client now gives a connection half a second and moves on. The code had been like that from the start; earlier rollouts passed because it depends on which pod is leading as the last ones are replaced.
+
+**The checker then misjudged what was left.** With every operation lost at the end, some keys finished with reads that never got an answer. The checker treated those as having answered "not found", which contradicted the value the key held. The store had done nothing wrong: the fixed checker decides the repeated run's history in 130 ms and finds it linearizable, where the old one reported a violation. The [chaos runs](../chaos-runs/) have the details, including the run this same bug had left undecided.
+
+The verdict on `125301` itself cannot be revisited, because its history is gone. It ended in the same stall, with the same kind of history.
 
 ## The unknown outcomes
 
@@ -22,9 +50,9 @@ Not zero, and it is worth being exact about why rather than rounding it away.
 
 An operation is recorded as *unknown* when the client never learned its outcome — the connection went away before an answer came back. It is deliberately not recorded as a failure, because a write whose answer was lost may still have committed. That distinction is the whole reason the checker can be trusted here: it places those operations wherever a valid linearization needs them, including "it took effect", rather than dropping them and checking a history with holes in it.
 
-Sixteen to forty across five pod replacements is roughly three to eight per replacement, and that is the expected shape. When the pod holding leadership is terminated, the operations already in flight on it are exactly what is lost — the client sent them, the leader went away, and no answer is coming. The client retries against the next endpoint and continues; what it cannot do is find out what happened to the request already on the wire.
+Sixteen to forty-eight across five pod replacements is roughly three to ten per replacement, and that is the expected shape. When the pod holding leadership is terminated, the operations already in flight on it are exactly what is lost — the client sent them, the leader went away, and no answer is coming. The client retries against the next endpoint and continues; what it cannot do is find out what happened to the request already on the wire.
 
-So the unavailability window is bounded by a single leader election, which is 1–2 seconds by construction (`tick` × `electionTicks`, randomised up to double). At roughly 880–1,150 operations per second, a couple of seconds of election would cost thousands of operations if the cluster genuinely stopped serving. It cost 16 to 40, because it does not stop: the other four nodes keep a majority throughout, a new leader is elected from among them, and only the requests physically in flight on the departing node are lost.
+So the unavailability window is bounded by a single leader election, which is 1–2 seconds by construction (`tick` × `electionTicks`, randomised up to double). At roughly 880–1,170 operations per second, a couple of seconds of election would cost thousands of operations if the cluster genuinely stopped serving. It cost 16 to 48, because it does not stop: the other four nodes keep a majority throughout, a new leader is elected from among them, and only the requests physically in flight on the departing node are lost.
 
 ## Why it holds
 
@@ -48,4 +76,4 @@ The workload runs inside the cluster rather than through a port-forward. A port-
 
 The restart replaces each pod with an identical one. That isolates the mechanism being measured: a real version bump also changes the binary, and a failure would then be ambiguous between "rolling is unsafe" and "the new binary is broken". Kubernetes treats the two identically, so this is the honest test of the rollout, and says nothing about compatibility between two different versions of the code.
 
-It is also three runs on a local kind cluster with no competing load and no injected faults. The [chaos runs](../chaos-runs/) cover a damaged network; the [simulator](../../sim/) covers the algorithm under interleavings neither of these can reach.
+These are also runs on a local kind cluster with no competing load and no injected faults. The [chaos runs](../chaos-runs/) cover a damaged network; the [simulator](../../sim/) covers the algorithm under interleavings neither of these can reach.

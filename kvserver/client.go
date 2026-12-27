@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -67,6 +68,19 @@ type Client struct {
 // arrives mid-election waits for the outcome rather than hammering.
 const defaultRetryDelay = 50 * time.Millisecond
 
+// connectTimeout bounds one attempt to reach an endpoint, and maxConnectBackoff
+// the wait before the next.
+//
+// A replaced pod leaves its old address answering nothing at all, so a dial to
+// it neither succeeds nor fails. gRPC gives up after 20 seconds by default, far
+// longer than an operation is given, and every operation would spend its whole
+// deadline there while the rest of the cluster was up. The bound covers
+// connecting only: a request already sent keeps the caller's own deadline.
+const (
+	connectTimeout    = 500 * time.Millisecond
+	maxConnectBackoff = time.Second
+)
+
 // NewClient connects lazily to the given client-API endpoints.
 func NewClient(endpoints ...string) (*Client, error) {
 	if len(endpoints) == 0 {
@@ -100,6 +114,13 @@ func (c *Client) connect(addr string) (*grpc.ClientConn, error) {
 	}
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2,
+				MaxDelay: maxConnectBackoff,
+			},
+			MinConnectTimeout: connectTimeout,
+		}),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxMessageSize)),
 	)
 	if err != nil {

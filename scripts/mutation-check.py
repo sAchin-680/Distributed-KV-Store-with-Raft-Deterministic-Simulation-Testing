@@ -255,6 +255,26 @@ MUTATIONS: list[Mutation] = [
         "sees its writes fail for no reason it can act on.",
     ),
     Mutation(
+        name="client/dead-endpoint-holds-an-operation-to-its-deadline",
+        file="kvserver/client.go",
+        pkg="./kvserver/",
+        old="""	connectTimeout    = 500 * time.Millisecond""",
+        new="""	connectTimeout    = 20 * time.Second""",
+        expect="TestClientMovesOnFromAnEndpointThatNeverAnswers",
+        why="A replaced pod's old address answers nothing. Clients spend every "
+        "operation connecting to it while the rest of the cluster is serving.",
+    ),
+    Mutation(
+        name="checker/lost-read-counts-as-not-found",
+        file="chaos/check.go",
+        pkg="./chaos/",
+        old="""		if e.Input.Op == OpGet && !e.Completed() {""",
+        new="""		if e.Input.Op == OpGet && !e.Completed() && false {""",
+        expect="TestUnknownReadConstrainsNothing",
+        why="A correct history is reported as a consistency violation, and others "
+        "take the search from milliseconds to never finishing.",
+    ),
+    Mutation(
         name="session/overtaken-write-is-acknowledged",
         file="kvstore/session.go",
         pkg="./kvserver/",

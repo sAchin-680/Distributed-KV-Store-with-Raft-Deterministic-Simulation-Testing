@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -170,5 +171,29 @@ func TestOvertakenWriteIsRefusedNotAcknowledged(t *testing.T) {
 	}
 	if _, found, err := client.Get(ctx, []byte("overtaken")); err != nil || found {
 		t.Errorf("overtaken write: found=%v err=%v, want it absent", found, err)
+	}
+}
+
+// A replaced pod leaves its old address answering nothing, and a client that
+// waits for that connection to fail by itself spends every operation on it.
+func TestClientMovesOnFromAnEndpointThatNeverAnswers(t *testing.T) {
+	// Accepts connections and then says nothing, so a dial neither completes
+	// nor fails.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	defer func() { _ = silent.Close() }()
+
+	client, err := kvserver.NewClient(silent.Addr().String(), singleNode(t).Endpoints()[0])
+	if err != nil {
+		t.Fatalf("creating a client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Set(ctx, []byte("k"), []byte("v")); err != nil {
+		t.Fatalf("write with one of two endpoints silent: %v", err)
 	}
 }
