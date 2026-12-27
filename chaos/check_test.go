@@ -125,6 +125,19 @@ func TestUnknownWriteThatNeverTookEffectIsAlsoFine(t *testing.T) {
 	}
 }
 
+// A read whose answer never arrived claims nothing, so it cannot contradict
+// anything. Checked as though it had answered "not found", it made a correct
+// history illegal whenever its key was still present at the end.
+func TestUnknownReadConstrainsNothing(t *testing.T) {
+	lost := Event{ClientID: 1, Input: Input{Op: OpGet, Key: "a"}, Output: Output{Unknown: true}}
+	if r := check(t, record(t, put(0, "a", "x"), lost)); !r.OK() {
+		t.Errorf("a read with no answer was held against the history: %s", r)
+	}
+	if r := check(t, record(t, put(0, "a", "x"), lost, get(0, "a", "never-written"))); r.OK() {
+		t.Error("a read with no answer hid a fabricated value")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Histories that must fail
 // ---------------------------------------------------------------------------

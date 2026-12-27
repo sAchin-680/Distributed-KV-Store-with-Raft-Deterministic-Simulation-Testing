@@ -214,6 +214,12 @@ func toPorcupine(events []Event) []porcupine.Operation {
 
 	ops := make([]porcupine.Operation, 0, len(events))
 	for _, e := range events {
+		// A read is the exception. It changes nothing, so once its answer is
+		// lost it says nothing either, and there is no way to give it one: the
+		// zero Output means "not found", which the model would hold it to.
+		if e.Input.Op == OpGet && !e.Completed() {
+			continue
+		}
 		returned := e.Returned
 		if !e.Completed() {
 			returned = end
